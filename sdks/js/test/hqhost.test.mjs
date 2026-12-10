@@ -78,6 +78,20 @@ function fakeHost(raw) {
       return ok({ echoed: { function: payload.function, args } });
     }
     case "read": {
+      if (payload.resource === "report_pack_context_v1") {
+        for (const perm of ["read:portfolio_names", "read:aggregated_values"]) {
+          if (!grants.has(perm)) return err("permission_denied", perm);
+        }
+        return ok({
+          portfolios: [{ id: "ptf_1", name: "Family Trust" }],
+          family_meeting_appendix: false,
+          report_types: ["net_worth"],
+          meeting_editable: false,
+          initial_portfolio_id: "ptf_1",
+          initial_report_type: "net_worth",
+          export_formats: ["pdf"],
+        });
+      }
       const perms = {
         portfolio_names: "read:portfolio_names",
         aggregated_values: "read:aggregated_values",
@@ -228,6 +242,19 @@ test("reads send the host's { resource, args } shape", async () => {
   assert.deepEqual(lastMessage().payload, { resource: "aggregated_values", args: { portfolio_id: "ptf_1" } });
   grants.delete("read:aggregated_values");
   await assert.rejects(host.readAggregatedValues("ptf_1"), (e) => e instanceof HQPermissionError);
+});
+
+test("Report Pack context uses the host resource and returns its scoped options", async () => {
+  const host = newHost();
+  await assert.rejects(host.readReportPackContext(), (error) =>
+    error instanceof HQPermissionError && error.permissionId === "read:aggregated_values");
+  assert.equal(lastMessage().action, "read");
+  assert.deepEqual(lastMessage().payload, { resource: "report_pack_context_v1", args: {} });
+  grants.add("read:aggregated_values");
+  const context = await host.readReportPackContext();
+  assert.deepEqual(context.portfolios, [{ id: "ptf_1", name: "Family Trust" }]);
+  assert.equal(context.initial_portfolio_id, "ptf_1");
+  assert.deepEqual(context.export_formats, ["pdf"]);
 });
 
 // ── legacy postMessage transport and no bridge ──────────────────────────────

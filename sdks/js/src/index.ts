@@ -41,6 +41,17 @@ export interface PortfolioName {
   name: string;
 }
 
+/** Report Pack context returned by the host for the active workspace. */
+export interface ReportPackContext {
+  portfolios: PortfolioName[];
+  family_meeting_appendix: boolean;
+  report_types: ("net_worth" | "family_meeting")[];
+  meeting_editable: boolean;
+  initial_portfolio_id: string | null;
+  initial_report_type: "net_worth" | "family_meeting";
+  export_formats: ("pdf" | "html" | "markdown" | "text")[];
+}
+
 export interface SheetSummary {
   portfolioId: string;
   sheets: Sheet[];
@@ -196,6 +207,11 @@ export class HQHost {
   /** Requires read:portfolio_names. */
   readPortfolioNames(): Promise<PortfolioName[]> {
     return this.request<PortfolioName[]>("read", { resource: "portfolio_names" });
+  }
+
+  /** Restricted to Report Pack, with portfolio-name and aggregate grants. */
+  readReportPackContext(): Promise<ReportPackContext> {
+    return this.request<ReportPackContext>("read", { resource: "report_pack_context_v1" });
   }
 
   /** Requires read:sheet_structure. */
