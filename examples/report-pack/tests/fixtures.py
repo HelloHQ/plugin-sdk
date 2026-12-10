@@ -143,6 +143,15 @@ def legacy_totals(**by_portfolio: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def valuation_counts(valued: int, missing: int = 0, invalid: int = 0) -> dict[str, int]:
+    return {
+        "eligible": valued + missing + invalid,
+        "valued": valued,
+        "missing": missing,
+        "invalid": invalid,
+    }
+
+
 def counts(**by_portfolio: tuple[int, int]) -> dict[str, Any]:
     """``counts(ptf_a=(3, 1))`` -> the asset-count read (assets, liabilities)."""
     return {

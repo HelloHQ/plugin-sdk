@@ -13,8 +13,9 @@ The compute is split in three pure steps, each unit-tested:
    (plain JSON: amounts are exact decimal strings, notes are codes).
 2. ``build_blocks(model, lang)``   -> a small document IR (headings,
    paragraphs, bullet lists, tables) in the chosen language.
-3. ``render_markdown`` / ``render_text`` / ``render_html``  -> the three file
-   formats the person can save.
+3. ``render_markdown`` / ``render_text`` / ``render_html``  -> the three text
+   formats. The WebView previews the same scoped report and uses its blocks
+   to save a PDF in either language.
 
 What the host's totals are
 --------------------------
@@ -80,6 +81,11 @@ The host always calls ``run`` with
 Functions (invoked from the UI via ``host.compute(fn, args)``):
 - ``report`` (and ``run``) with ``{"lang": "en" | "zh-Hans"}`` ->
   ``{"lang", "generated_at", "data_status", "model", "documents"}``
+- A call with ``portfolio_ids``, a nonempty array of IDs from the
+  current permitted portfolio list, includes only those portfolios and also
+  returns ``blocks`` and ``display_time`` for preview and PDF. The optional
+  ``time_zone`` and ``utc_offset_minutes`` inputs are the device's time zone
+  and offset east of UTC. The offset works on hosts without a zoneinfo database.
 
 Permissions required:
   - read:portfolio_names      (portfolio names)
@@ -92,13 +98,16 @@ Permissions required:
 
 from __future__ import annotations
 
+import hashlib
 import html
+import json
 import math
 import re
 import unicodedata
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_EVEN, Context, Decimal, InvalidOperation, localcontext
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from hellohq_plugin_sdk import PluginError, UnsupportedFunction, serve
 from hellohq_plugin_sdk.protocol import ERR_INVALID_INPUT
@@ -106,6 +115,24 @@ from hellohq_plugin_sdk.protocol import ERR_INVALID_INPUT
 SCHEMA = "hellohq.report-pack/3"
 DEFAULT_LANG = "en"
 SUPPORTED_LANGS = ("en", "zh-Hans")
+# Leave room for the SDK's response envelope under the host's 1 MiB line limit.
+_MAX_SCOPED_REPORT_BYTES = 1_000_000
+_ZONE_ID = re.compile(r"[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+){0,3}")
+_MONTHS = (
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+)
+_CHINESE_ZONE_CITIES = {"Asia/Bangkok": "曼谷", "Asia/Singapore": "新加坡"}
 
 NAMES = "read:portfolio_names"
 COUNTS = "read:asset_count"
@@ -193,11 +220,56 @@ _BIDI_CONTROLS = dict.fromkeys(
 STRINGS: dict[str, dict[str, str]] = {
     "en": {
         "doc_title": "Family Meeting Report",
+        "net_worth_title": "Net Worth Report",
+        "meeting_valuations": "Valuation dates",
+        "meeting_coverage_scope": "Selected portfolios",
+        "meeting_unknown_coverage_one": "Coverage could not be verified for 1 portfolio.",
+        "meeting_unknown_coverage_other": "Coverage could not be verified for {n} portfolios.",
+        "report_note_currency": (
+            "Net worth is assets less liabilities within each currency. "
+            "Different currencies are shown separately."
+        ),
+        "report_note_rounding": (
+            "Valuation dates come from the amounts recorded in HelloHQ. "
+            "Displayed amounts are rounded."
+        ),
+        "meeting_appendix": "Appendix · Portfolio breakdown",
         "doc_subtitle": "Portfolio figures recorded in HelloHQ",
         "prepared": (
             "Prepared {asof} UTC. Source: your HelloHQ workspace (portfolio "
             "names, currencies and per-portfolio totals of assets and "
             "liabilities)."
+        ),
+        "scoped_read_at": "Workspace data read at {asof}.",
+        "scoped_totals": "Totals by currency",
+        "scoped_summary": (
+            "This report includes {names}. Figures are available for {n} of {m} "
+            "selected portfolios."
+        ),
+        "scoped_incomplete": "Some figures are unavailable. See the details and notes.",
+        "scoped_contributors": "Portfolios with figures",
+        "coverage_counts": (
+            "{name} · Assets {av}/{ae} valued · Liabilities {dv}/{de} valued "
+            "· {missing} missing · {invalid} unreadable"
+        ),
+        "coverage_unknown": "{name} · Valuation coverage is unavailable.",
+        "coverage_heading": "Valuation coverage",
+        "coverage_net": (
+            "Net worth is shown only when every selected holding has a usable value. "
+            "The amounts still shown are recorded subtotals."
+        ),
+        "coverage_dates": "Dates show the earliest and latest recorded values in each subtotal.",
+        "coverage_no_value": "No usable value",
+        "scoped_portfolios": "Portfolio breakdown",
+        "scoped_valuations": "Each date marks the latest recorded value in that total.",
+        "scoped_asset_date": "Asset date",
+        "scoped_liability_date": "Liability date",
+        "local_time": "local time",
+        "city_time": "{city} time",
+        "scoped_note_asof": (
+            "Each valuation date is the latest date included in its total. "
+            "“No items” means that total has no recorded items. The workspace read "
+            "time tells you when the report collected the figures."
         ),
         "h_summary": "Summary",
         "sum_portfolios": "Portfolios included: {n}.",
@@ -373,10 +445,42 @@ STRINGS: dict[str, dict[str, str]] = {
     },
     "zh-Hans": {
         "doc_title": "家庭会议报告",
+        "net_worth_title": "净资产报告",
+        "meeting_valuations": "估值日期",
+        "meeting_coverage_scope": "所选投资组合",
+        "meeting_unknown_coverage_one": "无法核实 1 个投资组合的估值覆盖情况。",
+        "meeting_unknown_coverage_other": "无法核实 {n} 个投资组合的估值覆盖情况。",
+        "report_note_currency": "净资产为同一币种内的资产减负债。不同币种分别显示。",
+        "report_note_rounding": "估值日期来自 HelloHQ 中的记录。金额经四舍五入后显示。",
+        "meeting_appendix": "附录 · 投资组合明细",
         "doc_subtitle": "HelloHQ 中记录的投资组合数据",
         "prepared": (
             "编制时间：{asof} UTC。数据来源：您的 HelloHQ 工作区"
             "（投资组合名称、币种及各投资组合的资产与负债合计）。"
+        ),
+        "scoped_read_at": "工作区数据读取时间：{asof}。",
+        "scoped_totals": "按币种汇总",
+        "scoped_summary": "本报告纳入{names}，所选的 {m} 个投资组合中有 {n} 个可显示金额。",
+        "scoped_incomplete": "部分金额暂不可用，请查看明细和说明。",
+        "coverage_counts": (
+            "{name} · 资产已估值 {av}/{ae} · 负债已估值 {dv}/{de} "
+            "· 缺少估值 {missing} 项 · 无法读取 {invalid} 项"
+        ),
+        "coverage_unknown": "{name} · 无法核实估值覆盖情况。",
+        "coverage_heading": "估值覆盖情况",
+        "coverage_net": "只有所选持仓均有可用估值时才显示净资产；仍显示的金额是已记录的分项合计。",
+        "coverage_dates": "日期显示各分项合计所含记录的最早和最晚估值日期。",
+        "coverage_no_value": "无可用估值",
+        "scoped_contributors": "有金额的投资组合",
+        "scoped_portfolios": "投资组合明细",
+        "scoped_valuations": "各日期表示该合计所含的最新记录日期。",
+        "scoped_asset_date": "资产日期",
+        "scoped_liability_date": "负债日期",
+        "local_time": "当地时间",
+        "city_time": "{city}时间",
+        "scoped_note_asof": (
+            "估值日期是相应合计所含的最新日期。“无项目”表示该合计中没有记录项目。"
+            "工作区数据读取时间表示报告采集数据的时间。"
         ),
         "h_summary": "摘要",
         "sum_portfolios": "纳入的投资组合：{n} 个。",
@@ -656,6 +760,41 @@ def _portfolio_rows(raw: Any) -> list[Any] | None:
     return None
 
 
+def _select_portfolios(context: Any, portfolio_ids: Any) -> dict[str, Any]:
+    if not isinstance(portfolio_ids, list) or not portfolio_ids:
+        raise PluginError("Select at least one portfolio.", ERR_INVALID_INPUT)
+    if any(not isinstance(pid, str) or not pid.strip() for pid in portfolio_ids):
+        raise PluginError(
+            "Each selected portfolio needs a valid ID.", ERR_INVALID_INPUT
+        )
+    ctx = context if isinstance(context, dict) else {}
+    selected = set(portfolio_ids)
+    names = [p for p in _parse_names(ctx.get(NAMES)) if p["id"] in selected]
+    if {p["id"] for p in names} != selected:
+        raise PluginError(
+            "A selected portfolio is unavailable. Refresh the portfolio list and choose again.",
+            ERR_INVALID_INPUT,
+        )
+
+    for portfolio in names:
+        if not portfolio["name"]:
+            portfolio["name"] = "Unnamed portfolio"
+    scoped = {NAMES: names, CURRENCIES: ctx.get(CURRENCIES)}
+    for key in (COUNTS, TOTALS):
+        rows = _portfolio_rows(ctx.get(key))
+        if rows is not None:
+            scoped[key] = {
+                "portfolios": [
+                    row
+                    for row in rows
+                    if isinstance(row, dict)
+                    and row.get("id") is not None
+                    and str(row["id"]) in selected
+                ]
+            }
+    return scoped
+
+
 def _count(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return None
@@ -732,6 +871,38 @@ def _later(a: str | None, b: str | None) -> str | None:
     return max(a, b)
 
 
+def _earlier(a: str | None, b: str | None) -> str | None:
+    if a is None or b is None:
+        return a or b
+    return min(a, b)
+
+
+def _valuation_coverage(raw: Any) -> dict[str, dict[str, int]] | None:
+    if not isinstance(raw, dict):
+        return None
+    coverage = {}
+    for category in ("assets", "debts"):
+        counters = raw.get(category)
+        if not isinstance(counters, dict):
+            return None
+        eligible, valued, missing, invalid = [
+            _count(counters.get(key))
+            for key in ("eligible", "valued", "missing", "invalid")
+        ]
+        if (
+            None in (eligible, valued, missing, invalid)
+            or eligible != valued + missing + invalid
+        ):
+            return None
+        coverage[category] = {
+            "eligible": eligible,
+            "valued": valued,
+            "missing": missing,
+            "invalid": invalid,
+        }
+    return coverage
+
+
 def _read_total_row(
     row: Any,
 ) -> tuple[str, str, dict[str, Any]] | None:
@@ -759,23 +930,38 @@ def _read_total_row(
     # A date is missing only where no item counts; an amount needs its date.
     if (assets != 0 and assets_as_of is None) or (debts != 0 and debts_as_of is None):
         return None
+    earliest_asset_ok, earliest_asset = _as_of_date(
+        row.get("assets_earliest_as_of", assets_as_of)
+    )
+    earliest_debt_ok, earliest_debt = _as_of_date(
+        row.get("debts_earliest_as_of", debts_as_of)
+    )
+    if not (earliest_asset_ok and earliest_debt_ok):
+        return None
+    for first, last in ((earliest_asset, assets_as_of), (earliest_debt, debts_as_of)):
+        if (first is None) != (last is None) or (first and last and first > last):
+            return None
     values = {
         "assets": assets,
         "debts": debts,
         "assets_as_of": assets_as_of,
         "debts_as_of": debts_as_of,
+        "assets_earliest_as_of": earliest_asset,
+        "debts_earliest_as_of": earliest_debt,
     }
     return "split", row["currency_id"], values
 
 
-def build_report(context: Any, now: datetime | None = None) -> dict[str, Any]:
+def build_report(
+    context: Any, now: datetime | None = None, *, require_coverage: bool = False
+) -> dict[str, Any]:
     """Build the language-neutral report model from the host context.
 
     ``now`` is injectable so tests (and goldens) are deterministic; it defaults
     to the current UTC time.
     """
     with localcontext(_DECIMAL_CONTEXT):
-        return _build_report(context, now)
+        return _build_report(context, now, require_coverage)
 
 
 def _split_slot() -> dict[str, Any]:
@@ -784,10 +970,14 @@ def _split_slot() -> dict[str, Any]:
         "debts": Decimal(0),
         "assets_as_of": None,
         "debts_as_of": None,
+        "assets_earliest_as_of": None,
+        "debts_earliest_as_of": None,
     }
 
 
-def _build_report(context: Any, now: datetime | None) -> dict[str, Any]:
+def _build_report(
+    context: Any, now: datetime | None, require_coverage: bool
+) -> dict[str, Any]:
     ctx = context if isinstance(context, dict) else {}
     moment = (now or datetime.now(UTC)).astimezone(UTC)
     generated_at = moment.replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -810,6 +1000,7 @@ def _build_report(context: Any, now: datetime | None) -> dict[str, Any]:
         p["id"]: None for p in portfolios
     }
     dropped_by_id: dict[str, int] = {}
+    coverage_by_id: dict[str, dict[str, dict[str, int]] | None] = {}
     skipped = 0
     unknown_currency = 0
     for entry in agg_rows or []:
@@ -825,10 +1016,15 @@ def _build_report(context: Any, now: datetime | None) -> dict[str, Any]:
         if reads[pid] is not None:
             skipped += 1  # a second entry for the same portfolio: keep the first
             continue
+        if "coverage" in entry:
+            coverage_by_id[pid] = _valuation_coverage(entry["coverage"])
         split: dict[str, dict[str, Any]] = {}
         legacy: dict[str, dict[str, Any]] = {}
         dropped = 0
         rows = entry.get("totals")
+        if not isinstance(rows, list):
+            dropped += 1
+            skipped += 1
         for row in rows if isinstance(rows, list) else []:
             parsed = _read_total_row(row)
             if parsed is None:
@@ -851,6 +1047,8 @@ def _build_report(context: Any, now: datetime | None) -> dict[str, Any]:
             slot["debts"] += values["debts"]
             slot["assets_as_of"] = _later(slot["assets_as_of"], values["assets_as_of"])
             slot["debts_as_of"] = _later(slot["debts_as_of"], values["debts_as_of"])
+            for key in ("assets_earliest_as_of", "debts_earliest_as_of"):
+                slot[key] = _earlier(slot[key], values[key])
         for code in [c for c in legacy if c in split]:
             # The same currency in both shapes: the split is authoritative; the
             # combined total adds debts in and cannot be reconciled with it.
@@ -869,6 +1067,10 @@ def _build_report(context: Any, now: datetime | None) -> dict[str, Any]:
     legacy_shown = 0
     any_negative = False
     any_imprecise = False
+    check_coverage = require_coverage or bool(coverage_by_id)
+    incomplete_coverage = False
+    missing_asset_coverage = False
+    missing_debt_coverage = False
     for p in portfolios:
         read = reads.get(p["id"])
         asset_items, debt_items = counts.get(p["id"], (None, None))
@@ -878,6 +1080,31 @@ def _build_report(context: Any, now: datetime | None) -> dict[str, Any]:
         p["currencies"] = sorted({*split, *legacy})
         p["totals"] = []
         p["withheld"] = None
+        coverage = coverage_by_id.get(p["id"])
+        coverage_unreconciled = (
+            read is None or dropped_by_id.get(p["id"], 0) or bool(legacy)
+        )
+        if coverage and any(
+            bool(coverage[category]["valued"])
+            != any(slot[category + "_as_of"] for slot in split.values())
+            for category in ("assets", "debts")
+        ):
+            coverage = None
+        incomplete_assets = check_coverage and (
+            coverage is None
+            or coverage_unreconciled
+            or coverage["assets"]["valued"] < coverage["assets"]["eligible"]
+        )
+        incomplete_debts = check_coverage and (
+            coverage is None
+            or coverage_unreconciled
+            or coverage["debts"]["valued"] < coverage["debts"]["eligible"]
+        )
+        if check_coverage:
+            p["valuation_coverage"] = coverage
+        incomplete_coverage |= bool(incomplete_assets or incomplete_debts)
+        missing_asset_coverage |= bool(incomplete_assets)
+        missing_debt_coverage |= bool(incomplete_debts)
         # Older host: a combined total is assets only when no liability item
         # exists; withhold it when one does or when that cannot be told.
         if legacy:
@@ -901,6 +1128,8 @@ def _build_report(context: Any, now: datetime | None) -> dict[str, Any]:
                     "liabilities": slot["debts"],
                     "assets_as_of": slot["assets_as_of"],
                     "liabilities_as_of": slot["debts_as_of"],
+                    "assets_earliest_as_of": slot["assets_earliest_as_of"],
+                    "liabilities_earliest_as_of": slot["debts_earliest_as_of"],
                 }
             )
         if legacy and not p["withheld"]:
@@ -940,11 +1169,29 @@ def _build_report(context: Any, now: datetime | None) -> dict[str, Any]:
                 {
                     "currency": code,
                     "source": r["source"],
-                    "assets": _decimal_text(r["assets"]),
-                    "liabilities": _decimal_text(r["liabilities"]),
-                    "net_worth": _decimal_text(net),
+                    "assets": _decimal_text(r["assets"])
+                    if not incomplete_assets
+                    or r["assets_as_of"]
+                    or r["source"] == "legacy"
+                    else None,
+                    "liabilities": _decimal_text(r["liabilities"])
+                    if not incomplete_debts or r["liabilities_as_of"]
+                    else None,
+                    "net_worth": None
+                    if incomplete_assets or incomplete_debts
+                    else _decimal_text(net),
                     "assets_as_of": r["assets_as_of"],
                     "liabilities_as_of": r["liabilities_as_of"],
+                    **(
+                        {
+                            "assets_earliest_as_of": r.get("assets_earliest_as_of"),
+                            "liabilities_earliest_as_of": r.get(
+                                "liabilities_earliest_as_of"
+                            ),
+                        }
+                        if check_coverage
+                        else {}
+                    ),
                 }
             )
             slot = combined.setdefault(
@@ -958,14 +1205,29 @@ def _build_report(context: Any, now: datetime | None) -> dict[str, Any]:
             )
             slot["assets"] += r["assets"]
             slot["liabilities"] += r["liabilities"]
+            if check_coverage:
+                slot["has_recorded_assets"] = (
+                    slot.get("has_recorded_assets")
+                    or r["assets_as_of"]
+                    or r["source"] == "legacy"
+                )
+                slot["has_recorded_liabilities"] = (
+                    slot.get("has_recorded_liabilities") or r["liabilities_as_of"]
+                )
             slot["portfolios"].append({"id": p["id"], "name": p["name"]})
 
     combined_totals = [
         {
             "currency": slot["currency"],
-            "total_assets": _decimal_text(slot["assets"]),
-            "total_liabilities": _decimal_text(slot["liabilities"]),
-            "net_worth": _decimal_text(slot["assets"] - slot["liabilities"]),
+            "total_assets": None
+            if missing_asset_coverage and not slot.get("has_recorded_assets")
+            else _decimal_text(slot["assets"]),
+            "total_liabilities": None
+            if missing_debt_coverage and not slot.get("has_recorded_liabilities")
+            else _decimal_text(slot["liabilities"]),
+            "net_worth": None
+            if incomplete_coverage
+            else _decimal_text(slot["assets"] - slot["liabilities"]),
             "portfolio_count": len(slot["portfolios"]),
             "portfolios": slot["portfolios"],
         }
@@ -984,7 +1246,11 @@ def _build_report(context: Any, now: datetime | None) -> dict[str, Any]:
         data_status = "no_totals"
     elif not shown:
         data_status = "withheld"
-    elif not withheld and shown + status_count["empty"] == len(portfolios):
+    elif (
+        not withheld
+        and not incomplete_coverage
+        and shown + status_count["empty"] == len(portfolios)
+    ):
         data_status = "complete"
     else:
         data_status = "partial"
@@ -997,6 +1263,8 @@ def _build_report(context: Any, now: datetime | None) -> dict[str, Any]:
         {"code": "currency"},
         {"code": "rounding"},
     ]
+    if incomplete_coverage:
+        notes.append({"code": "coverage_net"})
     if portfolios and not totals_provided:
         notes.append({"code": "totals_not_provided"})
     elif status_count["missing"]:
@@ -1043,14 +1311,17 @@ def _build_report(context: Any, now: datetime | None) -> dict[str, Any]:
 # A block is one of
 #   ("h1", text) ("h2", text) ("p", text) ("ul", [text, ...])
 #   ("table", headers, rows, aligns)   aligns: "l" | "r" per column
+# Scoped blocks may end with a section identifier for the WebView preview.
 # All text is plain; each renderer escapes for its own format.
 # ─────────────────────────────────────────────────────────────────────────────
 
 Block = tuple[Any, ...]
 
 
-def format_amount(amount: str, currency: str) -> str:
-    """``"-1234.5"``, ``"USD"`` -> ``"-1,234.50"`` (ASCII minus, grouped)."""
+def format_amount(amount: str | None, currency: str) -> str:
+    """Format a recorded amount or leave the unavailable cell blank."""
+    if amount is None:
+        return _EM_DASH
     dec = Decimal(amount)
     places = _decimal_places(currency)
     with localcontext(_DECIMAL_CONTEXT):
@@ -1097,6 +1368,54 @@ def _display_time(generated_at: str) -> str:
     return generated_at[:16].replace("T", " ")
 
 
+def _local_report_clock(
+    generated_at: str, lang: str, time_zone: Any, utc_offset_minutes: Any
+) -> tuple[str, str]:
+    """Format the read instant and filename date in the device's clock."""
+    if utc_offset_minutes is not None and (
+        type(utc_offset_minutes) is not int or abs(utc_offset_minutes) > 14 * 60
+    ):
+        raise PluginError("Invalid local clock offset.", ERR_INVALID_INPUT)
+    zone = (
+        time_zone
+        if isinstance(time_zone, str)
+        and len(time_zone) <= 64
+        and _ZONE_ID.fullmatch(time_zone)
+        else ""
+    )
+    tz = timezone(timedelta(minutes=utc_offset_minutes or 0))
+    if zone:
+        try:
+            tz = ZoneInfo(zone)
+        except (ZoneInfoNotFoundError, OSError):
+            # A host without IANA data can still use the offset from the WebView.
+            pass
+
+    moment = datetime.fromisoformat(generated_at).astimezone(tz)
+    copy = STRINGS[lang]
+    if not zone and utc_offset_minutes is None:
+        label = "UTC"
+    elif "/" not in zone or zone.startswith("Etc/"):
+        label = copy["local_time"]
+    else:
+        city = zone.rsplit("/", 1)[1].replace("_", " ")
+        if lang == "zh-Hans":
+            city = _CHINESE_ZONE_CITIES.get(zone, city)
+        label = copy["city_time"].format(city=city)
+
+    clock = f"{moment.hour % 12 or 12}:{moment.minute:02d}"
+    if lang == "zh-Hans":
+        period = "上午" if moment.hour < 12 else "下午"
+        display = (
+            f"{moment.year}年{moment.month}月{moment.day}日 {period}{clock}（{label}）"
+        )
+    else:
+        period = "AM" if moment.hour < 12 else "PM"
+        month = _MONTHS[moment.month - 1]
+        display = f"{month} {moment.day}, {moment.year} at {clock} {period} ({label})"
+    return display, moment.date().isoformat()
+
+
 _WITHHELD_LABEL = {
     "liabilities": "withheld_liabilities",
     "unclassified": "withheld_unclassified",
@@ -1116,45 +1435,306 @@ def _status_row(name: str, currencies: str, label: str) -> list[str]:
     return [name, currencies, label, *([_EM_DASH] * 4)]
 
 
-def _as_of_cell(as_of: str | None, *, unknown: bool, lang: str) -> str:
-    """A date, "No items" (the host sent null) or "Not provided" (older host)."""
+def _as_of_cell(
+    as_of: str | None,
+    *,
+    unknown: bool,
+    lang: str,
+    earliest: str | None = None,
+    amount_unavailable: bool = False,
+) -> str:
     if as_of:
-        return as_of
+        return f"{earliest} – {as_of}" if earliest and earliest != as_of else as_of
+    if amount_unavailable:
+        return STRINGS[lang]["coverage_no_value"]
     return STRINGS[lang]["asof_unknown" if unknown else "asof_none"]
 
 
-def build_blocks(model: dict[str, Any], lang: str) -> list[Block]:
+def _currency_valuation_dates(
+    portfolios: list[dict[str, Any]], currency: str, lang: str
+) -> str:
+    first_dates, last_dates = [], []
+    for portfolio in portfolios:
+        for row in portfolio["totals"]:
+            if row["currency"] != currency:
+                continue
+            for side in ("assets", "liabilities"):
+                if first := row.get(f"{side}_earliest_as_of"):
+                    first_dates.append(first)
+                if last := row.get(f"{side}_as_of"):
+                    last_dates.append(last)
+    return _as_of_cell(
+        max(last_dates, default=None),
+        earliest=min(first_dates, default=None),
+        unknown=not last_dates,
+        lang=lang,
+    )
+
+
+def _snapshot_amount(amount: str | None, complete: bool, lang: str) -> str:
+    if amount is None:
+        return "Unavailable" if lang == "en" else "不可用"
+    if complete:
+        return amount
+    status = (
+        "Recorded subtotal, valuation pending"
+        if lang == "en"
+        else "已记录小计，估值待补"
+    )
+    return f"{amount} · {status}"
+
+
+def _snapshot_table(rows: list[dict[str, Any]], lang: str) -> Block:
     s = STRINGS[lang]
-    asof = _display_time(model["generated_at"])
+
+    def dates(row: dict[str, Any], side: str) -> str:
+        return _as_of_cell(
+            row[f"{side}_as_of"],
+            earliest=row[f"{side}_earliest_as_of"],
+            unknown=False,
+            lang=lang,
+            amount_unavailable=row[side] is None,
+        )
+
+    return (
+        "table",
+        [
+            s["th_currency"],
+            s["th_assets"],
+            s["th_liabilities"],
+            s["th_net"],
+            s["meeting_valuations"],
+        ],
+        [
+            [
+                row["currency"],
+                _snapshot_amount(row["assets"], row["assets_complete"], lang),
+                _snapshot_amount(row["liabilities"], row["liabilities_complete"], lang),
+                _snapshot_amount(row["net_worth"], True, lang),
+                (
+                    f"{s['th_assets']} {dates(row, 'assets')} · "
+                    f"{s['th_liabilities']} {dates(row, 'liabilities')}"
+                ),
+            ]
+            for row in rows
+        ],
+        ["l", "r", "r", "r", "l"],
+        "currency_totals",
+    )
+
+
+def _coverage_lines(
+    portfolios: list[dict[str, Any]], lang: str, *, brief: bool
+) -> list[str]:
+    s = STRINGS[lang]
+    lines = []
+    missing_coverage = 0
+    summary = {
+        side: dict.fromkeys(("valued", "eligible", "missing", "invalid"), 0)
+        for side in ("assets", "debts")
+    }
+
+    def format_counts(name, counts):
+        assets, debts = counts["assets"], counts["debts"]
+        return s["coverage_counts"].format(
+            name=name,
+            av=assets["valued"],
+            ae=assets["eligible"],
+            dv=debts["valued"],
+            de=debts["eligible"],
+            missing=assets["missing"] + debts["missing"],
+            invalid=assets["invalid"] + debts["invalid"],
+        )
+
+    for portfolio in portfolios:
+        name = _display_name(portfolio, lang)
+        coverage = portfolio.get("valuation_coverage")
+        if coverage is None:
+            missing_coverage += 1
+            if not brief:
+                lines.append(s["coverage_unknown"].format(name=name))
+        elif brief:
+            for side, counts in summary.items():
+                for key in counts:
+                    counts[key] += coverage[side][key]
+        else:
+            lines.append(format_counts(name, coverage))
+
+    if brief:
+        if missing_coverage < len(portfolios):
+            lines.append(format_counts(s["meeting_coverage_scope"], summary))
+        if missing_coverage:
+            lines.append(
+                _plural(lang, "meeting_unknown_coverage", missing_coverage).format(
+                    n=missing_coverage
+                )
+            )
+    return lines
+
+
+def build_blocks(
+    model: dict[str, Any],
+    lang: str,
+    *,
+    display_time: str | None = None,
+    report_type: str | None = None,
+    include_portfolio_appendix: bool = False,
+) -> list[Block]:
+    s = STRINGS[lang]
+    scoped = display_time is not None
+    asof = display_time if scoped else _display_time(model["generated_at"])
     status = model["data_status"]
     summary = model["summary"]
     portfolios = model["portfolios"]
     combined = model["combined_totals"]
     exposure = model["currency_exposure"]
+    brief = report_type == "family_meeting"
+    has_coverage = any("valuation_coverage" in p for p in portfolios)
+    title = s["net_worth_title"] if report_type == "net_worth" else s["doc_title"]
+    if model.get("host_snapshot"):
+        if lang == "en":
+            title = "Meeting-ready Pack" if brief else "Standard Financial Report"
+        else:
+            title = "会议资料包" if brief else "标准财务报告"
 
     blocks: list[Block] = [
-        ("h1", s["doc_title"]),
+        ("h1", title),
         ("p", s["doc_subtitle"]),
-        ("p", s["prepared"].format(asof=asof)),
+        (
+            "p",
+            (f"Report generated {asof}." if lang == "en" else f"报告生成于{asof}。")
+            if model.get("host_snapshot")
+            else s["scoped_read_at"].format(asof=asof)
+            if scoped
+            else s["prepared"].format(asof=asof),
+        ),
     ]
 
-    # ── Summary ───────────────────────────────────────────────────────────────
-    blocks.append(("h2", s["h_summary"]))
+    # Front-load the report scope and coverage before the numbers.
+    if not scoped:
+        blocks.append(("h2", s["h_summary"]))
+    scope_blocks: list[Block] = []
+    if status != "no_portfolios":
+        if scoped:
+            scope_blocks.append(
+                (
+                    "p",
+                    s["scoped_summary"].format(
+                        names=_name_list(portfolios, lang),
+                        n=summary["portfolios_with_totals"],
+                        m=summary["portfolio_count"],
+                    ),
+                    "scope",
+                )
+            )
+            if status == "partial" or any(
+                note["code"] in ("skipped", "unknown_currency", "coverage_net")
+                for note in model["notes"]
+            ):
+                scope_blocks.append(("p", s["scoped_incomplete"], "notice"))
+        else:
+            items = [
+                s["sum_portfolios"].format(n=summary["portfolio_count"]),
+                s["sum_with_totals"].format(
+                    n=summary["portfolios_with_totals"], m=summary["portfolio_count"]
+                ),
+                s["sum_currencies"].format(n=summary["currency_count"]),
+            ]
+            scope_blocks.append(("ul", items))
+
+    blocks.extend(scope_blocks)
+    for names in model.get("shared_interests", []):
+        seen = ", ".join(_clean(name) for name in names)
+        message = (
+            f"Verified shared interest counted once: {seen}."
+            if lang == "en"
+            else f"已核实的共同权益仅计入一次：{seen}。"
+        )
+        blocks.append(("p", message, "notice"))
+    for equivalent in model.get("unavailable_equivalents", []):
+        message = (
+            f"{equivalent} equivalent unavailable - exchange rate missing."
+            if lang == "en"
+            else f"无法显示{equivalent}等值金额：缺少汇率。"
+        )
+        blocks.append(("p", message, "notice"))
+    if model.get("has_unresolved_ownership"):
+        blocks.append(
+            (
+                "p",
+                (
+                    "Some interests could not be verified for the combined totals."
+                    if lang == "en"
+                    else "部分权益无法核实，合计金额未包含这些权益。"
+                ),
+                "notice",
+            )
+        )
+    if model.get("host_snapshot") and any(
+        p["unassigned_valuations"] for p in portfolios
+    ):
+        blocks.append(
+            (
+                "p",
+                (
+                    "Some pending valuations have no confirmed currency."
+                    if lang == "en"
+                    else "部分待估值记录的币种尚未确认。"
+                ),
+                "notice",
+            )
+        )
+    if has_coverage or (brief and portfolios and not model.get("host_snapshot")):
+        blocks.append(("h2", s["coverage_heading"], "coverage"))
+        blocks.append(
+            ("ul", _coverage_lines(portfolios, lang, brief=brief), "coverage")
+        )
+
+    if scoped:
+        totals_title = (
+            ("Sum of selected portfolios" if lang == "en" else "所选投资组合合计")
+            if model.get("host_snapshot")
+            else s["scoped_totals"]
+        )
+        blocks.append(("h2", totals_title))
     if status == "no_portfolios":
         blocks.append(("p", s["sum_no_portfolios"]))
     else:
-        items = [
-            s["sum_portfolios"].format(n=summary["portfolio_count"]),
-            s["sum_with_totals"].format(
-                n=summary["portfolios_with_totals"], m=summary["portfolio_count"]
-            ),
-            s["sum_currencies"].format(n=summary["currency_count"]),
-        ]
-        blocks.append(("ul", items))
         if status == "no_totals":
             blocks.append(("p", s["sum_no_totals"]))
         elif status == "withheld":
             blocks.append(("p", s["sum_withheld"]))
+        elif model.get("host_snapshot") and combined:
+            blocks.append(_snapshot_table(combined, lang))
+        elif scoped:
+            blocks.append(
+                (
+                    "table",
+                    [
+                        s["th_currency"],
+                        s["th_assets"],
+                        s["th_liabilities"],
+                        s["th_net"],
+                        s["meeting_valuations"]
+                        if brief or model.get("host_snapshot")
+                        else s["scoped_contributors"],
+                    ],
+                    [
+                        [
+                            e["currency"],
+                            format_amount(e["total_assets"], e["currency"]),
+                            format_amount(e["total_liabilities"], e["currency"]),
+                            format_amount(e["net_worth"], e["currency"]),
+                            _currency_valuation_dates(portfolios, e["currency"], lang)
+                            if brief or model.get("host_snapshot")
+                            else _name_list(e["portfolios"], lang),
+                        ]
+                        for e in combined
+                    ],
+                    ["l", "r", "r", "r", "l"],
+                    "currency_totals",
+                )
+            )
         else:
             blocks.append(("p", s["sum_combined_intro"]))
             blocks.append(
@@ -1177,12 +1757,134 @@ def build_blocks(model: dict[str, Any], lang: str) -> list[Block]:
                 )
             )
 
-    # ── Totals by portfolio ───────────────────────────────────────────────────
-    blocks.append(("h2", s["h_portfolios"]))
+    if adjusted := model.get("adjusted_group"):
+        group = _clean(adjusted["name"])
+        heading = (
+            f"Adjusted group totals · {group}"
+            if lang == "en"
+            else f"集团调整后合计 · {group}"
+        )
+        explanation = (
+            "Verified matching loan balances removed from assets and liabilities."
+            if lang == "en"
+            else "已从资产和负债中扣除双方已核实的匹配借款余额。"
+        )
+        blocks.extend(
+            [
+                ("h2", heading),
+                ("p", explanation),
+                _snapshot_table(adjusted["currencies"], lang),
+            ]
+        )
+
+    # Detail is built once and reused by both full reports and appendices.
+    portfolio_blocks: list[Block] = []
+    if not brief or include_portfolio_appendix or model.get("host_snapshot"):
+        portfolio_blocks = _portfolio_blocks(
+            portfolios,
+            s,
+            lang,
+            asof,
+            scoped=scoped,
+            has_coverage=has_coverage,
+            appendix=brief and not model.get("host_snapshot"),
+            host_snapshot=model.get("host_snapshot", False),
+        )
+    if not brief or model.get("host_snapshot"):
+        blocks.extend(portfolio_blocks)
+
+    # The scoped summary already lists the contributing portfolios per currency.
+    if not scoped:
+        blocks.append(("h2", s["h_exposure"]))
+        if not exposure:
+            blocks.append(("p", s["exposure_none"]))
+        else:
+            blocks.append(("p", s["exposure_intro"]))
+            blocks.append(
+                (
+                    "table",
+                    [s["th_exp_currency"], s["th_exp_count"], s["th_exp_names"]],
+                    [
+                        [
+                            e["currency"],
+                            str(e["portfolio_count"]),
+                            _name_list(e["portfolios"], lang),
+                        ]
+                        for e in exposure
+                    ],
+                    ["l", "r", "l"],
+                )
+            )
+
+    # ── Notes and disclaimer ──────────────────────────────────────────────────
+    blocks.append(("h2", s["h_notes"]))
+    standard_notes = {
+        "basis",
+        "networth",
+        "app_differs",
+        "asof",
+        "currency",
+        "rounding",
+    }
+    note_lines = (
+        [s["report_note_currency"], s["report_note_rounding"]]
+        if report_type is not None
+        else []
+    )
+    if model.get("host_snapshot"):
+        note_lines = [s["report_note_currency"]]
+    for note in model["notes"]:
+        code = note["code"]
+        if report_type is not None and code in standard_notes:
+            continue
+        if code == "coverage_net":
+            note_lines.append(s["coverage_net"])
+        elif code == "asof" and (has_coverage or brief):
+            continue  # The table already describes the date range.
+        elif scoped and code == "asof":
+            note_lines.append(s["scoped_note_asof"])
+        elif "n" in note:
+            note_lines.append(
+                _plural(lang, f"note_{code}", note["n"]).format(n=note["n"])
+            )
+        else:
+            note_lines.append(s[f"note_{code}"])
+    blocks.append(("ul", note_lines, "notes") if scoped else ("ul", note_lines))
+    disclaimer = ("p", s["disclaimer"])
+    blocks.append((*disclaimer, "disclaimer") if scoped else disclaimer)
+    if brief and not model.get("host_snapshot"):
+        blocks.extend(portfolio_blocks)
+    return blocks
+
+
+def _portfolio_blocks(
+    portfolios: list[dict[str, Any]],
+    s: dict[str, Any],
+    lang: str,
+    asof: str,
+    *,
+    scoped: bool,
+    has_coverage: bool,
+    appendix: bool,
+    host_snapshot: bool = False,
+) -> list[Block]:
+    if appendix:
+        blocks: list[Block] = [("h2", s["meeting_appendix"], "appendix")]
+    else:
+        blocks = [("h2", s["scoped_portfolios"] if scoped else s["h_portfolios"])]
     if not portfolios:
         blocks.append(("p", s["portfolios_none"]))
     else:
-        blocks.append(("p", s["portfolios_intro"].format(asof=asof)))
+        blocks.append(
+            (
+                "p",
+                s["coverage_dates"]
+                if has_coverage or host_snapshot
+                else s["scoped_valuations"]
+                if scoped
+                else s["portfolios_intro"].format(asof=asof),
+            )
+        )
         rows: list[list[str]] = []
         for p in portfolios:
             name = _display_name(p, lang)
@@ -1194,11 +1896,31 @@ def build_blocks(model: dict[str, Any], lang: str) -> list[Block]:
                     [
                         name,
                         cur,
-                        format_amount(t["assets"], cur),
-                        _as_of_cell(t["assets_as_of"], unknown=legacy, lang=lang),
-                        format_amount(t["liabilities"], cur),
-                        _as_of_cell(t["liabilities_as_of"], unknown=False, lang=lang),
-                        format_amount(t["net_worth"], cur),
+                        _snapshot_amount(t["assets"], t["assets_complete"], lang)
+                        if host_snapshot
+                        else format_amount(t["assets"], cur),
+                        _as_of_cell(
+                            t["assets_as_of"],
+                            unknown=legacy,
+                            lang=lang,
+                            earliest=t.get("assets_earliest_as_of"),
+                            amount_unavailable=t["assets"] is None,
+                        ),
+                        _snapshot_amount(
+                            t["liabilities"], t["liabilities_complete"], lang
+                        )
+                        if host_snapshot
+                        else format_amount(t["liabilities"], cur),
+                        _as_of_cell(
+                            t["liabilities_as_of"],
+                            unknown=False,
+                            lang=lang,
+                            earliest=t.get("liabilities_earliest_as_of"),
+                            amount_unavailable=t["liabilities"] is None,
+                        ),
+                        _snapshot_amount(t["net_worth"], True, lang)
+                        if host_snapshot
+                        else format_amount(t["net_worth"], cur),
                     ]
                 )
             if p["withheld"]:
@@ -1207,58 +1929,21 @@ def build_blocks(model: dict[str, Any], lang: str) -> list[Block]:
                 rows.append(_status_row(name, currencies, label))
             elif st in _NO_AMOUNT_LABEL:
                 rows.append(_status_row(name, _EM_DASH, s[_NO_AMOUNT_LABEL[st]]))
-        blocks.append(
-            (
-                "table",
-                [
-                    s["th_portfolio"],
-                    s["th_currency"],
-                    s["th_assets"],
-                    s["th_asof"],
-                    s["th_liabilities"],
-                    s["th_asof"],
-                    s["th_net"],
-                ],
-                rows,
-                ["l", "l", "r", "l", "r", "l", "r"],
-            )
+        table = (
+            "table",
+            [
+                s["th_portfolio"],
+                s["th_currency"],
+                s["th_assets"],
+                s["scoped_asset_date"] if scoped else s["th_asof"],
+                s["th_liabilities"],
+                s["scoped_liability_date"] if scoped else s["th_asof"],
+                s["th_net"],
+            ],
+            rows,
+            ["l", "l", "r", "l", "r", "l", "r"],
         )
-
-    # ── Currency exposure ─────────────────────────────────────────────────────
-    blocks.append(("h2", s["h_exposure"]))
-    if not exposure:
-        blocks.append(("p", s["exposure_none"]))
-    else:
-        blocks.append(("p", s["exposure_intro"]))
-        blocks.append(
-            (
-                "table",
-                [s["th_exp_currency"], s["th_exp_count"], s["th_exp_names"]],
-                [
-                    [
-                        e["currency"],
-                        str(e["portfolio_count"]),
-                        _name_list(e["portfolios"], lang),
-                    ]
-                    for e in exposure
-                ],
-                ["l", "r", "l"],
-            )
-        )
-
-    # ── Notes and disclaimer ──────────────────────────────────────────────────
-    blocks.append(("h2", s["h_notes"]))
-    note_lines = []
-    for note in model["notes"]:
-        code = note["code"]
-        if "n" in note:
-            note_lines.append(
-                _plural(lang, f"note_{code}", note["n"]).format(n=note["n"])
-            )
-        else:
-            note_lines.append(s[f"note_{code}"])
-    blocks.append(("ul", note_lines))
-    blocks.append(("p", s["disclaimer"]))
+        blocks.append((*table, "portfolios") if scoped else table)
     return blocks
 
 
@@ -1288,7 +1973,7 @@ def render_markdown(blocks: list[Block]) -> str:
         elif kind == "ul":
             out.append("\n".join(f"- {_md(i)}" for i in block[1]))
         elif kind == "table":
-            _, headers, rows, aligns = block
+            headers, rows, aligns = block[1:4]
             sep = ["---:" if a == "r" else "---" for a in aligns]
             lines = [
                 "| " + " | ".join(_md(h) for h in headers) + " |",
@@ -1314,7 +1999,7 @@ def render_text(blocks: list[Block]) -> str:
         elif kind == "ul":
             out.append("\n".join(f"* {_clean(i)}" for i in block[1]))
         elif kind == "table":
-            _, headers, rows, _aligns = block
+            headers, rows = block[1:3]
             lines = [" | ".join(_clean(h) for h in headers)]
             lines += [" | ".join(_clean(c) for c in row) for row in rows]
             out.append("\n".join(lines))
@@ -1355,7 +2040,7 @@ def render_html(blocks: list[Block], lang: str) -> str:
             items = "".join(f"<li>{esc(_clean(i))}</li>" for i in block[1])
             body.append(f"<ul>{items}</ul>")
         elif kind == "table":
-            _, headers, rows, aligns = block
+            headers, rows, aligns = block[1:4]
             cls = [' class="r"' if a == "r" else "" for a in aligns]
             head = "".join(
                 f'<th scope="col"{c}>{esc(_clean(h))}</th>'
@@ -1388,17 +2073,165 @@ def render_html(blocks: list[Block], lang: str) -> str:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+def _model_from_snapshot(snapshot: Any, portfolio_ids: Any) -> dict[str, Any]:
+    """Format host-calculated totals without recomputing their amounts."""
+    if not isinstance(snapshot, dict) or not isinstance(portfolio_ids, list):
+        raise PluginError("Report snapshot is unavailable.", ERR_INVALID_INPUT)
+
+    def row(raw: dict[str, Any]) -> dict[str, Any]:
+        assets = raw["assets"]
+        debts = raw["liabilities"]
+        return {
+            "currency": raw["currency"],
+            "source": "split",
+            "assets": assets["recorded"],
+            "liabilities": debts["recorded"],
+            "net_worth": raw["net_worth"],
+            "assets_as_of": (assets["last_valuation"] or "")[:10] or None,
+            "assets_earliest_as_of": (assets["first_valuation"] or "")[:10] or None,
+            "liabilities_as_of": (debts["last_valuation"] or "")[:10] or None,
+            "liabilities_earliest_as_of": (debts["first_valuation"] or "")[:10] or None,
+            "assets_complete": assets["complete"],
+            "liabilities_complete": debts["complete"],
+        }
+
+    try:
+        portfolios = []
+        for item in snapshot["portfolios"]:
+            rows = [row(total) for total in item["currencies"]]
+            portfolios.append(
+                {
+                    "id": item["id"],
+                    "name": _clean(item["name"]),
+                    "totals": rows,
+                    "currencies": [total["currency"] for total in rows],
+                    "totals_status": "shown" if rows else "empty",
+                    "withheld": None,
+                    "unassigned_valuations": item["has_unassigned_valuations"],
+                }
+            )
+        if set(portfolio_ids) != {item["id"] for item in portfolios} or len(
+            portfolio_ids
+        ) != len(portfolios):
+            raise ValueError("The snapshot scope changed")
+        combined = []
+        for item in snapshot["currencies"]:
+            total = row(item)
+            names = [
+                {"id": p["id"], "name": p["name"]}
+                for p in portfolios
+                if total["currency"] in p["currencies"]
+            ]
+            combined.append(
+                {
+                    **total,
+                    "total_assets": total["assets"],
+                    "total_liabilities": total["liabilities"],
+                    "portfolios": names,
+                    "portfolio_count": len(names),
+                }
+            )
+        partial = snapshot["has_unassigned_valuations"] or any(
+            not (total["assets_complete"] and total["liabilities_complete"])
+            for total in combined
+        )
+        if not portfolios:
+            status = "no_portfolios"
+        elif partial:
+            status = "partial"
+        elif not combined:
+            status = "no_totals"
+        else:
+            status = "complete"
+        adjusted = snapshot.get("adjusted_group")
+        return {
+            "schema": SCHEMA,
+            "host_snapshot": True,
+            "generated_at": snapshot["generated_at"],
+            "data_status": status,
+            "portfolios": portfolios,
+            "combined_totals": combined,
+            "summary": {
+                "portfolio_count": len(portfolios),
+                "portfolios_with_totals": sum(bool(p["totals"]) for p in portfolios),
+                "portfolios_withheld": 0,
+                "currency_count": len(combined),
+            },
+            "currency_exposure": [],
+            "shared_interests": snapshot["shared_interests"],
+            "unavailable_equivalents": snapshot.get("unavailable_equivalents", []),
+            "has_unresolved_ownership": snapshot.get("has_unresolved_ownership", False),
+            "adjusted_group": {
+                "name": adjusted["name"],
+                "currencies": [row(total) for total in adjusted["currencies"]],
+            }
+            if adjusted
+            else None,
+            "notes": [
+                {"code": "basis"},
+                {"code": "networth"},
+                {"code": "currency"},
+                {"code": "rounding"},
+                *([{"code": "coverage_net"}] if partial else []),
+            ],
+        }
+    except (KeyError, TypeError, ValueError) as exc:
+        raise PluginError("Report snapshot is unavailable.", ERR_INVALID_INPUT) from exc
+
+
 def generate(
-    context: Any, lang: str = DEFAULT_LANG, now: datetime | None = None
+    context: Any,
+    lang: str = DEFAULT_LANG,
+    now: datetime | None = None,
+    *,
+    portfolio_ids: Any = _ABSENT,
+    time_zone: Any = None,
+    utc_offset_minutes: Any = None,
+    report_type: Any = None,
+    include_portfolio_appendix: Any = False,
 ) -> dict[str, Any]:
-    """Model + all three rendered documents for ``lang``."""
+    """Build one document model for preview and every export."""
     lang = normalize_lang(lang)
-    model = build_report(context, now)
-    blocks = build_blocks(model, lang)
-    stem = f"hellohq-family-report-{model['generated_at'][:10]}-{lang}"
-    return {
+    scoped = portfolio_ids is not _ABSENT
+    if report_type not in (None, "net_worth", "family_meeting") or (
+        report_type is not None and not scoped
+    ):
+        raise PluginError(
+            "Choose a report type and at least one portfolio.", ERR_INVALID_INPUT
+        )
+    if type(include_portfolio_appendix) is not bool or (
+        include_portfolio_appendix and report_type != "family_meeting"
+    ):
+        raise PluginError(
+            "The portfolio appendix belongs to Family Meeting.", ERR_INVALID_INPUT
+        )
+    if scoped and isinstance(context, dict) and "report_pack_snapshot" in context:
+        model = _model_from_snapshot(context["report_pack_snapshot"], portfolio_ids)
+    else:
+        if scoped:
+            context = _select_portfolios(context, portfolio_ids)
+        model = build_report(context, now, require_coverage=scoped)
+    generated_at = model["generated_at"]
+    display_time, filename_date = (
+        _local_report_clock(generated_at, lang, time_zone, utc_offset_minutes)
+        if scoped
+        else (None, generated_at[:10])
+    )
+    blocks = build_blocks(
+        model,
+        lang,
+        display_time=display_time,
+        report_type=report_type,
+        include_portfolio_appendix=include_portfolio_appendix,
+    )
+    stem = {
+        "net_worth": "hellohq-net-worth",
+        "family_meeting": "hellohq-family-meeting",
+    }.get(report_type, "hellohq-family-report")
+    stem = f"{stem}-{filename_date}-{lang}"
+    report = {
         "lang": lang,
-        "generated_at": model["generated_at"],
+        "generated_at": generated_at,
         "data_status": model["data_status"],
         "model": model,
         "documents": {
@@ -1419,6 +2252,54 @@ def generate(
             },
         },
     }
+    if report_type is not None:
+        report["report_type"] = report_type
+        report["include_portfolio_appendix"] = include_portfolio_appendix
+    if report_type == "family_meeting" and model.get("host_snapshot"):
+        financial = {k: v for k, v in model.items() if k != "generated_at"}
+        report["financial_fingerprint"] = hashlib.sha256(
+            json.dumps(financial, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        pending = [
+            total["currency"]
+            for total in model["combined_totals"]
+            if not total["assets_complete"] or not total["liabilities_complete"]
+        ]
+        if pending:
+            currencies = STRINGS[lang]["name_sep"].join(pending)
+            report["opening_brief"] = (
+                f"Review the recorded figures and outstanding valuations in {currencies}."
+                if lang == "en"
+                else f"请回顾已记录的金额及这些币种的待补估值：{currencies}。"
+            )
+        else:
+            report["opening_brief"] = (
+                "Review the recorded figures for the selected portfolios."
+                if lang == "en"
+                else "请回顾所选投资组合中已记录的金额。"
+            )
+        report["discussion_prompts"] = [
+            f"Request current {currency} statements and verify the outstanding valuations."
+            if lang == "en"
+            else f"索取最新的{currency}对账单并核实待补估值。"
+            for currency in pending
+        ]
+        if any(p.get("unassigned_valuations") for p in model["portfolios"]):
+            report["discussion_prompts"].append(
+                "Confirm the currency and valuation date for holdings with missing records."
+                if lang == "en"
+                else "核实记录不完整的持仓所用的币种和估值日期。"
+            )
+    if scoped:
+        report["display_time"] = display_time
+        report["blocks"] = blocks
+        # Match the SDK's compact ASCII JSON encoding so this also counts UTF-8 bytes.
+        if len(json.dumps(report, separators=(",", ":"))) > _MAX_SCOPED_REPORT_BYTES:
+            raise PluginError(
+                "This report is too large. Select fewer portfolios and try again.",
+                ERR_INVALID_INPUT,
+            )
+    return report
 
 
 def dispatch(function: str, args: Any):
@@ -1431,7 +2312,17 @@ def dispatch(function: str, args: Any):
 
     if fn in ("report", "run"):
         call_args = inner.get("args") if isinstance(inner.get("args"), dict) else {}
-        return generate(ctx, normalize_lang(call_args.get("lang")))
+        return generate(
+            ctx,
+            call_args.get("lang"),
+            portfolio_ids=call_args.get("portfolio_ids", _ABSENT),
+            time_zone=call_args.get("time_zone"),
+            utc_offset_minutes=call_args.get("utc_offset_minutes"),
+            report_type=call_args.get("report_type"),
+            include_portfolio_appendix=call_args.get(
+                "include_portfolio_appendix", False
+            ),
+        )
     raise UnsupportedFunction(str(fn))
 
 

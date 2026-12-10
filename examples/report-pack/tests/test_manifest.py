@@ -129,7 +129,7 @@ def test_plugin_source_imports_nothing_that_can_reach_the_network_or_ai() -> Non
             imported.add(node.module.split(".")[0])
     assert imported <= {
         "__future__", "html", "math", "re", "unicodedata", "datetime", "decimal",
-        "typing", "hellohq_plugin_sdk",
+        "typing", "zoneinfo", "json", "hashlib", "hellohq_plugin_sdk",
     }, imported  # fmt: skip
     source = (EXAMPLE_DIR / "report_pack.py").read_text(encoding="utf-8")
     for call in (
