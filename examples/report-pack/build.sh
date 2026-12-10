@@ -18,7 +18,7 @@
 # Prints the sha256 of both artifacts for manifest.json (content_hash_sha256,
 # ui_bundle_hash_sha256); the committed hashes are placeholders until release.
 #
-# Requires: Node 20+ and npm, Python 3.11+, zip. Run from anywhere.
+# Requires: Node 22.13+ and npm, Python 3.11+, zip. Run from anywhere.
 set -euo pipefail
 cd "$(dirname "$0")"
 
