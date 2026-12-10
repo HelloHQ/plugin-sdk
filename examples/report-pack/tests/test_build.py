@@ -206,3 +206,33 @@ try {
         check=True,
         timeout=30,
     )
+
+
+def test_meeting_draft_is_reused_only_for_same_portfolios() -> None:
+    subprocess.run(
+        [
+            "node",
+            "--experimental-strip-types",
+            "--input-type=module",
+            "-e",
+            r"""
+import assert from "node:assert/strict";
+import { draftForSelection } from "./src/meeting.ts";
+
+const draft = {
+  report: { model: { portfolios: [{ id: "trust" }, { id: "family" }] } },
+  brief: "Keep this brief when refreshing the same portfolios.",
+  discussion: "Review the existing valuations.",
+};
+assert.equal(draftForSelection(draft, new Set(["trust", "family"])), draft);
+assert.equal(draftForSelection(draft, new Set(["family", "trust"])), draft);
+assert.equal(draftForSelection(draft, new Set(["trust", "holdings"])), null);
+assert.equal(draftForSelection(draft, new Set(["trust"])), null);
+assert.equal(draftForSelection(draft, new Set(["trust", "family", "holdings"])), null);
+assert.equal(draftForSelection(null, new Set(["trust"])), null);
+""",
+        ],
+        cwd=EXAMPLE_DIR / "ui",
+        check=True,
+        timeout=30,
+    )

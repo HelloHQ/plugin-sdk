@@ -11,12 +11,91 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Family Meeting Report Pack</title>
+    <title>Report Pack</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <main id="app" class="app" aria-busy="true">
-      <div class="loading">Loading…</div>
+    <main id="app" class="app">
+      <header class="report-toolbar">
+        <h1 data-copy="title">Report Pack</h1>
+        <div class="toolbar-actions">
+          <div class="toolbar-menu language-menu">
+            <button type="button" class="toolbar-trigger" id="language-toggle" aria-haspopup="menu" aria-expanded="false" aria-controls="language-list">
+              <span class="visually-hidden" data-copy="language">Language</span>
+              <span id="language-value" lang="en">English</span>
+              <span class="chevron" aria-hidden="true"></span>
+            </button>
+            <div id="language-list" class="menu-surface" role="menu" aria-labelledby="language-toggle" hidden>
+              <button type="button" role="menuitemradio" aria-checked="true" tabindex="-1" lang="en" data-language="en">English</button>
+              <button type="button" role="menuitemradio" aria-checked="false" tabindex="-1" lang="zh-Hans" data-language="zh-Hans">简体中文</button>
+            </div>
+          </div>
+          <div class="export-actions">
+            <button type="button" class="outlined" data-format="pdf" data-copy="savePdf" disabled>Save PDF</button>
+            <div class="toolbar-menu">
+              <button type="button" class="toolbar-trigger" id="formats-toggle" aria-haspopup="menu" aria-expanded="false" aria-controls="formats-list" disabled>
+                <span data-copy="moreFormats">More formats</span>
+                <span class="chevron" aria-hidden="true"></span>
+              </button>
+              <div id="formats-list" class="menu-surface" role="menu" aria-labelledby="formats-toggle" hidden>
+                <button type="button" role="menuitem" tabindex="-1" data-format="html" data-copy="saveHtml" disabled>Save as HTML</button>
+                <button type="button" role="menuitem" tabindex="-1" data-format="markdown" data-copy="saveMarkdown" disabled>Save as Markdown</button>
+                <button type="button" role="menuitem" tabindex="-1" data-format="text" data-copy="saveText" disabled>Save as text</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </header>
+      <div class="split-view">
+        <aside class="portfolio-panel" aria-labelledby="portfolio-heading">
+          <div class="report-options">
+            <label for="report-type" data-copy="reportType">Report type</label>
+            <select id="report-type" disabled>
+              <option value="net_worth" data-copy="netWorth">Standard Financial Report</option>
+              <option value="family_meeting" data-copy="familyMeeting">Meeting-ready Pack</option>
+            </select>
+            <label class="portfolio-option" id="appendix-option" hidden>
+              <input type="checkbox" id="portfolio-appendix" />
+              <span data-copy="portfolioAppendix">Include portfolio appendix</span>
+            </label>
+          </div>
+          <div class="panel-heading">
+            <h2 id="portfolio-heading" data-copy="portfolios">Portfolios</h2>
+            <span id="selected-count" class="muted">0 selected</span>
+          </div>
+          <div id="portfolio-list" class="portfolio-list" role="group" aria-labelledby="portfolio-heading"></div>
+          <p id="portfolio-status" class="portfolio-status muted" role="status"></p>
+          <div class="portfolio-actions">
+            <button type="button" id="select-all" class="text-action" disabled>Select all</button>
+            <button type="button" id="refresh" class="text-action" data-copy="refresh" disabled>Refresh</button>
+          </div>
+          <button type="button" id="generate" class="primary generate" data-copy="generate" disabled>Generate report</button>
+          <div class="report-options revision-options" id="revision-options" hidden>
+            <label for="revision-list" data-copy="savedRevisions">Saved revisions</label>
+            <select id="revision-list"></select>
+            <button type="button" class="outlined" id="open-revision" data-copy="openRevision">Open revision</button>
+          </div>
+        </aside>
+        <section class="report-panel" id="report-panel" aria-label="PDF preview">
+          <p id="export-status" class="export-status" role="status"></p>
+          <section id="meeting-editor" class="meeting-editor" hidden aria-labelledby="meeting-heading">
+            <h2 id="meeting-heading" data-copy="familyMeeting">Meeting-ready Pack</h2>
+            <label for="brief" data-copy="openingBrief">Opening brief</label>
+            <textarea id="brief" rows="3" maxlength="4000"></textarea>
+            <label for="discussion" data-copy="discussionPoints">Discussion points (one per line)</label>
+            <textarea id="discussion" rows="4" maxlength="4000"></textarea>
+            <p id="review-status" role="status"></p>
+            <div class="portfolio-actions">
+              <button type="button" class="outlined" id="update-draft" data-copy="updateDraft">Save draft and preview</button>
+              <button type="button" class="outlined" id="save-separate" data-copy="saveSeparate" hidden>Save as separate draft</button>
+              <button type="button" class="primary" id="check-draft" data-copy="checkDraft">Confirm this preview</button>
+              <button type="button" class="outlined" id="repair-export" data-copy="repairExport" hidden>Repair export record</button>
+              <button type="button" class="outlined" id="file-missing" data-copy="fileMissing" hidden>File was not saved</button>
+            </div>
+          </section>
+          <div id="preview"></div>
+        </section>
+      </div>
     </main>
     <script type="module" src="./ui.js"></script>
   </body>
