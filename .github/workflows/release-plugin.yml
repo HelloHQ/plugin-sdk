@@ -86,7 +86,7 @@ jobs:
       - uses: actions/setup-node@v7
         if: steps.check.outputs.needs_node == 'true'
         with:
-          node-version: '20'
+          node-version: ${{ steps.check.outputs.dir == 'report-pack' && '22' || '20' }}
 
       - name: Build (examples/<dir>/build.sh)
         env:

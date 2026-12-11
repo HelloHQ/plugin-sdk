@@ -9,8 +9,8 @@ from conftest import EXAMPLE_DIR
 
 import report_pack as plugin
 
-#: The release this manifest describes (tag ``report-pack-v1.1.0``).
-VERSION = "1.1.0"
+#: The release this manifest describes (tag ``report-pack-v1.2.0``).
+VERSION = "1.2.0"
 RELEASE = (
     f"https://github.com/HelloHQ/plugin-sdk/releases/download/report-pack-v{VERSION}/"
 )
@@ -26,8 +26,6 @@ SIBLING = json.loads(
 def test_permission_set_is_exactly_what_the_report_needs() -> None:
     assert [p["id"] for p in MANIFEST["permissions"]] == [
         "read:portfolio_names",
-        "read:asset_count",
-        "read:currency_rates",
         "read:aggregated_values",
         "write:external_output",
     ]
@@ -37,21 +35,9 @@ def test_permission_set_is_exactly_what_the_report_needs() -> None:
         assert 10 <= len(perm["reason"]) <= 120, perm
 
 
-def test_every_context_read_the_plugin_uses_is_declared() -> None:
+def test_legacy_fixture_resources_are_not_requested_by_the_new_package() -> None:
     declared = {p["id"] for p in MANIFEST["permissions"]}
-    used = {plugin.NAMES, plugin.COUNTS, plugin.CURRENCIES, plugin.TOTALS}
-    assert used | {"write:external_output"} == declared
-
-
-def test_asset_count_is_kept_only_for_the_older_host_fallback() -> None:
-    # `read:asset_count` is read only to classify a combined `total` from an older
-    # host (no `assets`/`debts`); the current host's rows never use it. The
-    # permission stays so that fallback keeps its 1.0.0 behaviour (and updating
-    # from 1.0.0 asks for no new approval); its reason says so.
-    reasons = {p["id"]: p["reason"] for p in MANIFEST["permissions"]}
-    assert "older HelloHQ" in reasons["read:asset_count"]
-    source = (EXAMPLE_DIR / "report_pack.py").read_text(encoding="utf-8")
-    assert source.count("ctx.get(COUNTS)") == 1  # read once, for the fallback
+    assert declared.isdisjoint({plugin.COUNTS, plugin.CURRENCIES})
 
 
 def test_no_network_no_ai_no_storage() -> None:
@@ -83,7 +69,7 @@ def test_is_a_first_party_official_plugin() -> None:
 def test_manifest_has_the_same_shape_as_the_existing_sidecar_examples() -> None:
     # The sibling is a plain example; this one is also Official and has an icon.
     assert set(MANIFEST) == set(SIBLING) | {
-        "trust_tier", "provenance", "licensing", "sidebar_icon",
+        "trust_tier", "provenance", "licensing", "sidebar_icon", "required_host_capabilities", "min_app_version",
     }  # fmt: skip
     for key in (
         "execution_mode",
@@ -129,7 +115,7 @@ def test_plugin_source_imports_nothing_that_can_reach_the_network_or_ai() -> Non
             imported.add(node.module.split(".")[0])
     assert imported <= {
         "__future__", "html", "math", "re", "unicodedata", "datetime", "decimal",
-        "typing", "hellohq_plugin_sdk",
+        "typing", "zoneinfo", "json", "hashlib", "hellohq_plugin_sdk",
     }, imported  # fmt: skip
     source = (EXAMPLE_DIR / "report_pack.py").read_text(encoding="utf-8")
     for call in (
@@ -166,3 +152,13 @@ def test_icon_is_a_plain_single_fill_svg() -> None:
         assert not re.search(pattern, text, re.IGNORECASE), pattern
     assert 'viewBox="0 0 24 24"' in text
     assert text.count("<path") == 1 and 'fill="currentColor"' in text
+
+
+def test_candidate_requires_only_standalone_host_support() -> None:
+    assert MANIFEST["required_host_capabilities"] == [
+        "portfolio-valuation-coverage.v1",
+        "report-pack-context.v1",
+    ]
+    assert MANIFEST["min_host_version"] == "2.0.0"
+    assert MANIFEST["min_app_version"] == "0.5.2"
+    assert "contributes" not in MANIFEST
