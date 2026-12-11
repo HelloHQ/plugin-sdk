@@ -1,0 +1,29 @@
+[project]
+name = "hellohq-private-fund-capital-notices"
+version = "0.1.0"
+description = "Private Fund Capital Notices for HelloHQ"
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6", "jsonschema>=4.18", "hellohq-plugin-sdk"]
+
+[tool.uv.sources]
+hellohq-plugin-sdk = { path = "../../sdks/python" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["plugin.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S"]
+ignore = ["E501", "S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S"]
