@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Serve a local build for HelloHQ Developer mode."""
+
+import hashlib
+import json
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from bundle import HERE, build
+from sample_notices import write_sample_notices
+
+HOST = "127.0.0.1"
+PORT = 8766
+
+
+def main() -> None:
+    origin = f"http://{HOST}:{PORT}"
+    bundle = build().encode("utf-8")
+    compile(bundle, "plugin.py", "exec")
+
+    manifest = json.loads((HERE / "manifest.json").read_text(encoding="utf-8"))
+    manifest["wasm_url"] = f"{origin}/plugin.py"
+    manifest["content_hash_sha256"] = hashlib.sha256(bundle).hexdigest()
+    manifest.pop("sidebar_icon", None)
+    manifest.pop("sidebar_icon_hash_sha256", None)
+
+    with TemporaryDirectory(prefix="hellohq-capital-notices-") as directory:
+        folder = Path(directory)
+        (folder / "plugin.py").write_bytes(bundle)
+        (folder / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        samples = folder / "samples"
+        write_sample_notices(samples)
+
+        handler = partial(SimpleHTTPRequestHandler, directory=directory)
+        with ThreadingHTTPServer((HOST, PORT), handler) as server:
+            print(
+                f"Install from manifest URL in HelloHQ Developer mode\n{origin}/manifest.json\n"
+                f"Sample PDFs\n{origin}/samples/\n{samples}",
+                flush=True,
+            )
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+
+
+if __name__ == "__main__":
+    main()
