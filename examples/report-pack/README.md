@@ -3,7 +3,7 @@
 Report Pack uses HelloHQ's selected portfolios to prepare **Standard Financial
 Reports** and **Meeting-ready Packs** in English and Simplified Chinese. The
 Official package keeps the ID `com.hellohq.report-pack`. This directory builds
-the 1.2.0 candidate for [HelloHQ issue #847](https://github.com/HelloHQ/hellohq/issues/847).
+the 1.2.0 candidate.
 
 Use the portfolio's report action to preselect that portfolio, or open
 **Family Office → Reports** in an eligible workspace. Family Office can always
@@ -47,8 +47,8 @@ Use the office's approved process to give authorized family readers a copy.
   and `write:external_output`. The calculation and archive APIs are bound to
   the active workspace and the authorized scope.
 
-The [Report Pack protocol](https://github.com/HelloHQ/plugin-protocol/tree/main/reporting)
-defines the host context, report arguments and snapshot.
+See the [Report Pack protocol PR](https://github.com/HelloHQ/plugin-protocol/pull/8)
+for the host context, report arguments, and snapshot.
 
 ## Build and test
 
