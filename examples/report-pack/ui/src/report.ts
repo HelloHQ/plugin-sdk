@@ -15,19 +15,31 @@ export type ReportBlock =
   | ["ul", string[], ("notes" | "coverage")?]
   | TableBlock;
 
-export interface Report {
+interface ReportContent {
   revision_source?: string;
   discussion_prompts?: string[];
   opening_brief?: string;
   financial_fingerprint?: string;
   evidence_revision?: string;
   lang: Lang;
-  report_type: ReportType;
   include_portfolio_appendix: boolean;
   generated_at: string;
   display_time: string;
   data_status: "complete" | "partial" | "withheld" | "no_totals" | "no_portfolios";
   model: { portfolios: { id: string }[]; summary: { portfolio_count: number } };
-  documents: Record<TextFormat, { filename: string; content: string }>;
   blocks: ReportBlock[];
 }
+
+type Documents = Record<TextFormat, { filename: string; content: string }>;
+
+export interface StandardReport extends ReportContent {
+  report_type: "net_worth";
+  documents: Documents;
+}
+
+export interface MeetingReport extends ReportContent {
+  report_type: "family_meeting";
+  documents?: Documents;
+}
+
+export type Report = StandardReport | MeetingReport;

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import type { Report, ReportBlock } from "./report";
+import type { MeetingReport, ReportBlock } from "./report";
 
 export interface MeetingDraft {
-  report: Report;
+  report: MeetingReport;
   brief: string;
   discussion: string;
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { HQHost, HQHostError, HQPermissionError, type PortfolioName } from "@hellohq/plugin-sdk";
-import type { Lang, Report, ReportType, TextFormat } from "./report";
+import type { Lang, Report, ReportType, StandardReport, TextFormat } from "./report";
 import {
   draftForSelection, encodePdf, hasComparativeClaim, meetingBlocks, revisionArgs,
   type MeetingDraft, type RevisionRef, type StoredRevision,
@@ -343,6 +343,12 @@ function invalidateReport(): void {
   setExportStatus("");
 }
 
+function startPreview(): AbortSignal {
+  previewJob?.abort();
+  previewJob = new AbortController();
+  return previewJob.signal;
+}
+
 function selectionChanged(): void {
   invalidateReport();
   syncControls();
@@ -363,9 +369,7 @@ function reportArgs(lang: Lang, type: ReportType, ids = [...selectedIds]) {
 async function generateReport(): Promise<void> {
   if (namesLoading || saving || !selectedIds.size) return;
   invalidateReport();
-  const job = new AbortController();
-  previewJob = job;
-  const { signal } = job;
+  const signal = startPreview();
   const previousDraft = draftForSelection(meetingDraft, selectedIds);
   const previousText = previousDraft ? { brief: brief.value, discussion: discussion.value } : null;
   const requestedLang = lang;
@@ -416,9 +420,13 @@ async function generateReport(): Promise<void> {
     }
   } catch (error) {
     if (signal.aborted) return;
-    reportError = error instanceof HQPermissionError
-      ? { key: "denied", message: error.permissionId }
-      : { key: "reportError", message: errorMessage(error) };
+    if (current) {
+      setExportStatus(t("saveError", { message: errorMessage(error) }), true);
+    } else {
+      reportError = error instanceof HQPermissionError
+        ? { key: "denied", message: error.permissionId }
+        : { key: "reportError", message: errorMessage(error) };
+    }
   } finally {
     if (!signal.aborted) {
       reportLoading = false;
@@ -446,6 +454,10 @@ async function renderReport(report: Report, signal: AbortSignal, draft?: Meeting
   return { report, pdf, pages };
 }
 
+function revisionKey(revision: RevisionRef): string {
+  return `${revision.id}:${revision.version}`;
+}
+
 async function loadRevisions(): Promise<void> {
   try {
     revisions = await host.compute<RevisionRef[]>("report_pack_revisions", {});
@@ -453,9 +465,9 @@ async function loadRevisions(): Promise<void> {
     revisions = [];
   }
   const selected = revisionList.value;
-  const options = revisions.map((revision, index) => {
+  const options = revisions.map(revision => {
     const option = document.createElement("option");
-    option.value = String(index);
+    option.value = revisionKey(revision);
     const date = new Date(revision.created_at).toLocaleString(lang);
     const scope = revision.portfolios.map(id => portfolioInputs.get(id)?.nextElementSibling?.textContent ?? "").filter(Boolean);
     const state = t(revision.checked ? "checkedLabel" : "draftLabel");
@@ -463,11 +475,11 @@ async function loadRevisions(): Promise<void> {
     return option;
   });
   revisionList.replaceChildren(...options);
-  if (selected && Number(selected) < options.length) revisionList.value = selected;
+  if (selected) revisionList.value = selected;
 }
 
 async function reopenRevision(): Promise<void> {
-  const revision = revisions[Number(revisionList.value)];
+  const revision = revisions.find(item => revisionKey(item) === revisionList.value);
   if (!revision || saving || reportLoading) return;
   invalidateReport();
   await withBusy(async () => {
@@ -488,7 +500,7 @@ async function reopenRevision(): Promise<void> {
     if (exportRecovery) setExportStatus(t("verifyFile"));
     translate();
     const pdf = Uint8Array.from(atob(saved.pdf), char => char.charCodeAt(0));
-    current = await renderReport(saved.draft.report, new AbortController().signal, saved.draft, pdf);
+    current = await renderReport(saved.draft.report, startPreview(), saved.draft, pdf);
     updatePreview();
     if (saved.checked && !exportRecovery) {
       await checkForUpdatedFigures(saved.draft.report, saved.portfolios);
@@ -498,11 +510,12 @@ async function reopenRevision(): Promise<void> {
 
 async function persistDraft(separate = false): Promise<void> {
   if (!current || !meetingDraft || !meetingEditable) return;
+  const { documents: unusedExports, ...report } = meetingDraft.report;
   const result = await host.compute<RevisionRef | { status: "conflict" }>("report_pack_save_revision", {
     ...revisionArgs(activeRevision),
     separate,
     ...(meetingDraft.report.revision_source ? { source: meetingDraft.report.revision_source } : {}),
-    draft: JSON.stringify(meetingDraft),
+    draft: JSON.stringify({ ...meetingDraft, report }),
     pdf: encodePdf(current.pdf),
   });
   revisionConflict = "status" in result;
@@ -520,7 +533,7 @@ async function updateMeetingDraft(separate = false): Promise<void> {
   await withBusy(async () => {
     draftDirty = true;
     meetingDraft = { ...meetingDraft!, brief: brief.value, discussion: discussion.value };
-    current = await renderReport(meetingDraft.report, new AbortController().signal, meetingDraft);
+    current = await renderReport(meetingDraft.report, startPreview(), meetingDraft);
     figuresRefreshed = false;
     exportRecovery = null;
     updatePreview();
@@ -597,7 +610,7 @@ async function withBusy(action: () => Promise<void>): Promise<void> {
 function syncMeetingControls(meeting: boolean, busy: boolean): void {
   revisionOptions.hidden = !meetingAllowed || !revisions.length;
   revisionList.disabled = busy;
-  openRevision.disabled = busy;
+  openRevision.disabled = busy || !revisionList.value;
   meetingEditor.hidden = !meeting || !meetingDraft;
   if (meetingEditor.hidden) return;
   const unsupported = meetingDraft !== null && hasComparativeClaim({
@@ -654,7 +667,7 @@ function canExport(): boolean {
   return activeRevision?.checked === true && !draftDirty && exportRecovery === null;
 }
 
-function standardPdfName(report: Report): string {
+function standardPdfName(report: StandardReport): string {
   return report.documents.markdown.filename.replace(/\.md$/, ".pdf");
 }
 
@@ -847,6 +860,7 @@ selectAll.addEventListener("click", () => {
 refresh.addEventListener("click", () => void loadPortfolios());
 generate.addEventListener("click", () => void generateReport());
 openRevision.addEventListener("click", () => void reopenRevision());
+revisionList.addEventListener("change", syncControls);
 updateDraft.addEventListener("click", () => void updateMeetingDraft());
 saveSeparate.addEventListener("click", () => void updateMeetingDraft(true));
 checkDraft.addEventListener("click", () => void approveDraft());
