@@ -65,7 +65,9 @@ fetch() {
     if command -v unzip >/dev/null 2>&1; then
       unzip -oq "$WORK/capi.zip" -d "$WORK"
     else
-      tar -xf "$WORK/capi.zip" -C "$WORK"   # bsdtar reads zip on Win/macOS
+      # Git Bash may resolve tar to GNU tar, which cannot extract ZIP files.
+      powershell.exe -NoProfile -NonInteractive -Command \
+        "Expand-Archive -LiteralPath '$WORK/capi.zip' -DestinationPath '$WORK' -Force -ErrorAction Stop"
     fi
   else
     tar -xf "$WORK/capi.${ext}" -C "$WORK"
