@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Any
 
 from hellohq_plugin_sdk.protocol import ERR_INVALID_INPUT, PluginError, UnsupportedFunction
@@ -46,7 +46,21 @@ _LABELS = {
 }
 _BY_LABEL = {label: key for key, labels in _LABELS.items() for label in labels}
 _ROW = re.compile(r"^([A-Za-z ]{2,40}?)(?:\s*:\s*|[ \t]{2,})(\S.*)$")
-_CODE = re.compile(r"[A-Z]{3}")
+# The cash codes accepted by HelloHQ's proposal validator. The bundle has no
+# runtime dependencies. Precious metals and ISO test/no-currency codes cannot
+# specify how to fund a call.
+_CASH_CURRENCIES = frozenset(
+    """
+    AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL
+    BSD BTN BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP
+    ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR
+    IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL
+    LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR
+    NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD
+    SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX
+    USD UYU UZS VED VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW ZWG
+    """.split()
+)
 _NUMBER = re.compile(
     r"(?:(?P<before>[A-Z]{3})\s*)?(?P<symbol>[$€£])?\s*"
     r"(?P<number>(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,8})?)"
@@ -125,6 +139,8 @@ def _money(raw: str) -> tuple[str, str | None]:
     if before and after and before != after:
         raise ValueError("conflicting_currency")
     currency = before or after
+    if currency is not None and currency not in _CASH_CURRENCIES:
+        raise ValueError("unrecognized_currency")
     if currency and not _consistent_symbol(match["symbol"], currency):
         raise ValueError("conflicting_currency")
     digits = match["number"].replace(",", "")
@@ -143,7 +159,7 @@ def _value(field: str, raw: str) -> tuple[str, str | None]:
         return _money(raw)
     if field == "currency":
         raw = raw.upper()
-        if not _CODE.fullmatch(raw):
+        if raw not in _CASH_CURRENCIES:
             raise ValueError("unrecognized_currency")
     return raw, None
 
@@ -208,7 +224,7 @@ def extract(pages: Any) -> dict[str, Any]:
                 value, currency = _value(field, raw)
             except ValueError as error:
                 code = str(error)
-                if field == "net_due" and code == "conflicting_currency":
+                if field == "net_due" and code in ("conflicting_currency", "unrecognized_currency"):
                     review["currency"] = code
                 review[field] = (
                     code
@@ -236,9 +252,12 @@ def extract(pages: Any) -> dict[str, Any]:
         kinds.discard("capital_call")
     if len(kinds) != 1:
         return {**result, "needs_review": {"kind": "unrecognized_notice" if not kinds else "conflicting_values"}}
-    # Distinct references or installments can look identical on the payable
-    # lines. Leave these files for a separate human review of each obligation.
-    if any(len({entry["value"] for entry in found.get(field, ())}) > 1 for field in ("call_reference", "installment")):
+    # A bundle can repeat the call reference and the payable amount for
+    # different investors. Do not combine terms across distinct references.
+    if any(
+        len({entry["value"] for entry in found.get(field, ())}) > 1
+        for field in ("call_reference", "installment", "investor_reference")
+    ):
         return {**result, "needs_review": {"kind": "multiple_obligations"}}
     kind = kinds.pop()
     result["kind"] = kind
@@ -256,12 +275,15 @@ def extract(pages: Any) -> dict[str, Any]:
         if (amount := _NUMBER.fullmatch(candidate["raw"].upper())) and amount["symbol"] is not None
     }
     currency_codes = {candidate["value"] for candidate in found.get("currency", ())}
-    if len(payable_symbols) > 1 or any(
-        not _consistent_symbol(symbol, code) for symbol in payable_symbols for code in currency_codes
+    if (
+        len(currency_codes) > 1
+        or len(payable_symbols) > 1
+        or any(not _consistent_symbol(symbol, code) for symbol in payable_symbols for code in currency_codes)
     ):
         for field in ("net_due", "currency"):
             fields.pop(field, None)
             review.setdefault(field, "conflicting_currency")
+        review["currency"] = "conflicting_currency"
     # v1 has a single currency for all amounts displayed by the review form.
     payable = fields.get("currency")
     for field in _BREAKDOWN_FIELDS:
@@ -273,7 +295,20 @@ def extract(pages: Any) -> dict[str, Any]:
         elif any(not _in_currency(candidate["raw"], payable["value"]) for candidate in found[field]):
             fields.pop(field)
             review[field] = "conflicting_currency"
-    required = ("fund", "investor", "issued_on")
+    if "issued_on" in fields and "due_on" in fields and fields["due_on"]["value"] < fields["issued_on"]["value"]:
+        fields.pop("due_on")
+        review["due_on"] = "conflicting_values"
+    # In the simple gross-less-credit layout, surface a discrepancy for
+    # review. The stated net remains the administrator's payable amount.
+    if {"gross", "offset", "net_due", "currency"} <= fields.keys() and "fees" not in found and "fees" not in review:
+        with localcontext() as context:
+            context.prec = 40  # 24 integral and up to 8 fractional digits.
+            stated_net = Decimal(fields["net_due"]["value"])
+            if Decimal(fields["gross"]["value"]) - Decimal(fields["offset"]["value"]) != stated_net:
+                for field in ("gross", "offset"):
+                    fields.pop(field)
+                    review[field] = "conflicting_values"
+    required = ("administrator", "fund", "investor", "issued_on")
     if kind != "withdrawal":
         required += ("due_on", "net_due", "currency")
     for field in required:

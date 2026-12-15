@@ -12,8 +12,8 @@ parser asks for manual review. Confirm one obligation in the host, then use
 same already-authorized source. Python and Dart test against the same
 synthetic cases. The SDK tests validate them against the schemas in
 [Plugin Protocol](https://github.com/HelloHQ/plugin-protocol) when that
-checkout is available. Land the protocol contract before the SDK so CI can
-validate it.
+checkout is available. The example CI pins the reviewed contract revision
+while the contract is on its review branch.
 
 ## Test in HelloHQ
 

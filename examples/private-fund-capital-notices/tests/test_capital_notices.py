@@ -46,6 +46,41 @@ def test_ambiguous_date_and_investor_require_review():
     assert "investor" not in result["fields"]
 
 
+@pytest.mark.parametrize("code", ["ZZZ", "XXX", "XTS", "XAU"])
+def test_unknown_and_non_cash_currency_is_not_offered(code):
+    result = parse(ORDINARY.replace("Amount Due: USD", f"Amount Due: {code}"))
+    assert "net_due" not in result["fields"]
+    assert "currency" not in result["fields"]
+    assert result["needs_review"]["currency"] == "unrecognized_currency"
+
+
+def test_reversed_deadline_and_missing_administrator_need_review():
+    notice = "\n".join(row for row in ORDINARY.splitlines() if not row.startswith("Administrator:"))
+    result = parse(notice.replace("March 1, 2027", "March 16, 2027"))
+    assert "due_on" not in result["fields"]
+    assert result["needs_review"]["due_on"] == "conflicting_values"
+    assert result["needs_review"]["administrator"] == "missing"
+
+
+def test_inconsistent_gross_less_credit_withholds_breakdown_only():
+    result = parse(ORDINARY.replace("80,000.00", "70,000.00"))
+    assert result["fields"]["net_due"]["value"] == "70000"
+    for field in ("gross", "offset"):
+        assert field not in result["fields"]
+        assert result["needs_review"][field] == "conflicting_values"
+    with_fees = parse(ORDINARY.replace("80,000.00", "90,000.00") + "Fees: USD 10,000\n")
+    assert with_fees["fields"]["gross"]["value"] == "85000"
+    assert not with_fees["needs_review"]
+
+
+def test_distinct_investor_references_keep_the_bundle_in_manual_review():
+    other = ORDINARY.replace("Example Family Trust", "Other Family Trust").replace("INV-017", "INV-018")
+    result = extract([{"page": 1, "text": ORDINARY}, {"page": 2, "text": other}])
+    assert result["kind"] is None
+    assert result["fields"] == {}
+    assert result["needs_review"] == {"kind": "multiple_obligations"}
+
+
 def test_gross_total_and_bare_dollar_do_not_give_payable_currency():
     notice = ORDINARY.replace("Amount Due: USD 80,000.00", "Amount Due: $80,000.00")
     result = parse(notice)
@@ -76,7 +111,7 @@ def test_breakdown_with_a_different_currency_needs_review(row, field):
 def test_conflicting_or_invalid_values_are_not_emitted():
     conflict = parse(ORDINARY + "Currency: EUR\nAmount Due: USD 79,000\n")
     assert conflict["needs_review"]["net_due"] == "conflicting_values"
-    assert conflict["needs_review"]["currency"] == "conflicting_values"
+    assert conflict["needs_review"]["currency"] == "conflicting_currency"
     invalid = parse(ORDINARY.replace("80,000.00", "80,00.00").replace("March 15, 2027", "2027-02-30"))
     assert "net_due" not in invalid["fields"]
     assert "due_on" not in invalid["fields"]
@@ -92,6 +127,7 @@ def test_conflicting_or_invalid_values_are_not_emitted():
         "$80,000.00\nCurrency: EUR",
         "$80,000.00\nCurrency: SEK",
         "USD 80,000.00\nAmount Due: €80,000.00",
+        "USD 80,000.00\nCurrency: EUR",
         "$80,000.00\nAmount Due: €80,000.00",
     ],
 )
@@ -166,7 +202,9 @@ def test_withdrawal_does_not_require_payable_fields():
 def test_withdrawal_still_requires_notice_identity():
     result = parse("Capital Call Withdrawal")
     assert result["kind"] == "withdrawal"
-    assert result["needs_review"] == dict.fromkeys(("fund", "investor", "issued_on", "call_reference"), "missing")
+    assert result["needs_review"] == dict.fromkeys(
+        ("administrator", "fund", "investor", "issued_on", "call_reference"), "missing"
+    )
 
 
 def test_refuses_wrong_notice_or_duplicate_pages():
