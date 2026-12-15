@@ -56,6 +56,23 @@ def test_gross_total_and_bare_dollar_do_not_give_payable_currency():
     assert "net_due" not in result["fields"]
 
 
+@pytest.mark.parametrize(
+    ("row", "field"),
+    [
+        ("Gross Call: EUR 85,000", "gross"),
+        ("Fees: £15", "fees"),
+        ("Distribution Offset: SGD 5,000", "offset"),
+    ],
+)
+def test_breakdown_with_a_different_currency_needs_review(row, field):
+    lines = [line for line in ORDINARY.splitlines() if not line.lower().startswith(("gross", "fee", "distribution"))]
+    result = parse("\n".join([*lines, row]))
+    assert result["fields"]["net_due"]["value"] == "80000"
+    assert result["fields"]["currency"]["value"] == "USD"
+    assert field not in result["fields"]
+    assert result["needs_review"][field] == "conflicting_currency"
+
+
 def test_conflicting_or_invalid_values_are_not_emitted():
     conflict = parse(ORDINARY + "Currency: EUR\nAmount Due: USD 79,000\n")
     assert conflict["needs_review"]["net_due"] == "conflicting_values"
@@ -97,9 +114,12 @@ def test_conflicting_payable_currency_requires_review(payable: str):
     ],
 )
 def test_compatible_symbol_or_explicit_currency_preserves_payable_amount(payable: str, currency: str):
-    result = parse(ORDINARY.replace("USD 80,000.00", payable))
+    notice = ORDINARY.replace("USD", currency).replace(f"{currency} 80,000.00", payable)
+    result = parse(notice)
     assert result["fields"]["net_due"]["value"] == "80000"
     assert result["fields"]["currency"]["value"] == currency
+    assert result["fields"]["gross"]["value"] == "85000"
+    assert result["fields"]["offset"]["value"] == "5000"
     assert result["needs_review"] == {}
 
 
@@ -192,27 +212,32 @@ def test_manifest():
     assert {entry["id"] for entry in manifest["permissions"]} == {"read:external_input"}
 
 
-_CONTRACT = Path(__file__).with_name("contract")
-_FIXTURES = json.loads((_CONTRACT / "extraction-v1.fixtures.json").read_text())
+_FIXTURE_FILE = Path(__file__).with_name("contract") / "extraction-v1.fixtures.json"
+_FIXTURES = json.loads(_FIXTURE_FILE.read_text())
 
 
 @pytest.mark.parametrize("fixture", _FIXTURES, ids=[fixture["name"] for fixture in _FIXTURES])
 def test_shared_extraction_fixture(fixture):
-    args_validator = Draft202012Validator(json.loads((_CONTRACT / "extract-args.schema.json").read_text()))
-    result_validator = Draft202012Validator(json.loads((_CONTRACT / "extraction.schema.json").read_text()))
-    args_validator.validate(fixture["args"])
-    result = extract(fixture["args"]["pages"])
-    result_validator.validate(result)
-    assert result == fixture["result"]
+    assert extract(fixture["args"]["pages"]) == fixture["result"]
 
 
-def test_contract_copies_match_canonical_source():
+def test_extraction_matches_canonical_contract():
     protocol = os.environ.get("HELLOHQ_PLUGIN_PROTOCOL_DIR")
-    canonical = Path(protocol) / "features/capital-notices" if protocol else None
-    if canonical is None or not canonical.is_dir():
-        pytest.skip("Set HELLOHQ_PLUGIN_PROTOCOL_DIR to the Capital Notices protocol checkout.")
-    for file in _CONTRACT.glob("*.json"):
-        assert file.read_bytes() == (canonical / file.name).read_bytes()
+    if protocol is None and os.environ.get("HELLOHQ_REQUIRE_PROTOCOL") != "1":
+        pytest.skip("Set HELLOHQ_PLUGIN_PROTOCOL_DIR for canonical schema validation.")
+    assert protocol, "Set HELLOHQ_PLUGIN_PROTOCOL_DIR for canonical schema validation."
+    canonical = Path(protocol) / "features/capital-notices"
+    assert _FIXTURE_FILE.read_bytes() == (canonical / _FIXTURE_FILE.name).read_bytes()
+
+    args_schema = json.loads((canonical / "extract-args.schema.json").read_text())
+    result_schema = json.loads((canonical / "extraction.schema.json").read_text())
+    Draft202012Validator.check_schema(args_schema)
+    Draft202012Validator.check_schema(result_schema)
+    args_validator = Draft202012Validator(args_schema)
+    result_validator = Draft202012Validator(result_schema)
+    for fixture in _FIXTURES:
+        args_validator.validate(fixture["args"])
+        result_validator.validate(extract(fixture["args"]["pages"]))
 
 
 def test_text_limit_uses_the_same_units_as_the_host():

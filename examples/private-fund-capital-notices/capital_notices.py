@@ -91,6 +91,7 @@ _SYMBOL_CURRENCIES = {
 }
 _NUMERIC_DATE = re.compile(r"([0-9]{1,2})[/-]([0-9]{1,2})[/-]([0-9]{4})")
 _ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_BREAKDOWN_FIELDS = ("gross", "fees", "offset")
 
 
 def _date(raw: str) -> tuple[str, str | None]:
@@ -138,13 +139,21 @@ def _money(raw: str) -> tuple[str, str | None]:
 def _value(field: str, raw: str) -> tuple[str, str | None]:
     if field in ("issued_on", "due_on"):
         return _date(raw)
-    if field in ("net_due", "gross", "fees", "offset"):
+    if field == "net_due" or field in _BREAKDOWN_FIELDS:
         return _money(raw)
     if field == "currency":
         raw = raw.upper()
         if not _CODE.fullmatch(raw):
             raise ValueError("unrecognized_currency")
     return raw, None
+
+
+def _in_currency(raw: str, currency: str) -> bool:
+    match = _NUMBER.fullmatch(raw.upper())
+    if match is None:
+        return False
+    explicit = match["before"] or match["after"]
+    return (explicit is None or explicit == currency) and _consistent_symbol(match["symbol"], currency)
 
 
 def _page_rows(values: Any) -> list[tuple[int, str]]:
@@ -253,6 +262,17 @@ def extract(pages: Any) -> dict[str, Any]:
         for field in ("net_due", "currency"):
             fields.pop(field, None)
             review.setdefault(field, "conflicting_currency")
+    # v1 has a single currency for all amounts displayed by the review form.
+    payable = fields.get("currency")
+    for field in _BREAKDOWN_FIELDS:
+        if field not in fields:
+            continue
+        if payable is None:
+            fields.pop(field)
+            review[field] = "unrecognized_currency"
+        elif any(not _in_currency(candidate["raw"], payable["value"]) for candidate in found[field]):
+            fields.pop(field)
+            review[field] = "conflicting_currency"
     required = ("fund", "investor", "issued_on")
     if kind != "withdrawal":
         required += ("due_on", "net_due", "currency")

@@ -9,9 +9,11 @@ The app sends one selected notice per invocation with the same Tier‑1 JSON env
 When distinct call references or installments appear in the same PDF, the
 parser asks for manual review. Confirm one obligation in the host, then use
 **Review another obligation in this PDF** to review a separate row from the
-same already-authorized source. The schemas and synthetic cases under
-`tests/contract/` match the shared Capital Notices extraction contract in
-[Plugin Protocol](https://github.com/HelloHQ/plugin-protocol).
+same already-authorized source. Python and Dart test against the same
+synthetic cases. The SDK tests validate them against the schemas in
+[Plugin Protocol](https://github.com/HelloHQ/plugin-protocol) when that
+checkout is available. Land the protocol contract before the SDK so CI can
+validate it.
 
 ## Test in HelloHQ
 
@@ -21,17 +23,20 @@ Run this from the plugin directory. It builds the plugin and serves the local ma
 ./serve
 ```
 
-From the HelloHQ worktree, start the macOS Debug app with a test plan.
+From the HelloHQ worktree, start the macOS Debug app.
 
 ```sh
-flutter run -d macos --dart-define=HELLOHQ_TEST_PLAN=sfo
+flutter run -d macos
 ```
 
-Unlock an on-device vault. HelloHQ opens **Capital Notices QA** and seeds the **Private Funds** portfolio with **Cedar Examples Growth Fund II, L.P.**. Relaunch with `guest`, `free`, `essentials`, `pro`, `sfo`, `enterprise_sfo`, or `enterprise_mfo` to test the same workspace under another plan.
+Open an authorized test workspace with Family Office access and add a holding
+for **Cedar Examples Growth Fund II, L.P.**. Use the fictional PDFs for testing.
 
 Open **Plugins**, enable **Developer mode**, and paste the printed manifest URL into **Install from manifest URL**. Approve the permission to read the selected input. In the test holding, open **Documents → Capital notices → Add notice** and choose a PDF from the sample directory printed by `./serve`.
 
-Use SFO to confirm the original and upload the amendment. Switch to Free on the same local vault to check that the confirmed notices stay visible. Adding and confirming notices requires Family Office access and edit rights.
+Confirm the original and upload the amendment. The Flutter integration test
+exercises reopened source access and Free-plan and read-only denials with
+test-only accounts.
 
 ## Build and test the package
 
