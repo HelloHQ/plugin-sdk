@@ -154,12 +154,12 @@ def _page_rows(values: Any) -> list[tuple[int, str]]:
     length = 0
     used: set[int] = set()
     for page in values:
-        if not isinstance(page, dict):
+        if not isinstance(page, dict) or page.keys() != {"page", "text"}:
             raise PluginError("Invalid notice page.", ERR_INVALID_INPUT)
         number, body = page.get("page"), page.get("text")
         if type(number) is not int or not 1 <= number <= MAX_PAGES or number in used or not isinstance(body, str):
             raise PluginError("Invalid notice page.", ERR_INVALID_INPUT)
-        length += len(body)
+        length += len(body.encode("utf-16-le", errors="surrogatepass")) // 2
         if length > MAX_TEXT:
             raise PluginError("Notice text is too long.", ERR_INVALID_INPUT)
         used.add(number)
@@ -173,7 +173,7 @@ def extract(pages: Any) -> dict[str, Any]:
     found: dict[str, list[dict[str, Any]]] = {}
     review: dict[str, str] = {}
     for page, body in source:
-        for line, row in enumerate(body.splitlines(), start=1):
+        for line, row in enumerate(re.split(r"\r\n?|\n", body), start=1):
             row = row.strip()
             heading = _HEADING.fullmatch(row)
             if heading:
@@ -190,7 +190,9 @@ def extract(pages: Any) -> dict[str, Any]:
             if field is None:
                 continue
             raw = match[2].strip()
-            if len(raw) > MAX_FIELD or any(ord(char) < 32 for char in raw):
+            if len(raw.encode("utf-16-le", errors="surrogatepass")) // 2 > MAX_FIELD or any(
+                ord(char) < 32 or ord(char) == 127 for char in raw
+            ):
                 review[field] = "unrecognized_value"
                 continue
             try:
@@ -225,6 +227,10 @@ def extract(pages: Any) -> dict[str, Any]:
         kinds.discard("capital_call")
     if len(kinds) != 1:
         return {**result, "needs_review": {"kind": "unrecognized_notice" if not kinds else "conflicting_values"}}
+    # Distinct references or installments can look identical on the payable
+    # lines. Leave these files for a separate human review of each obligation.
+    if any(len({entry["value"] for entry in found.get(field, ())}) > 1 for field in ("call_reference", "installment")):
+        return {**result, "needs_review": {"kind": "multiple_obligations"}}
     kind = kinds.pop()
     result["kind"] = kind
 
@@ -272,7 +278,9 @@ def dispatch(function: str, args: Any) -> dict[str, Any]:
     if fn != "extract":
         raise UnsupportedFunction("unknown")
     payload = inner.get("args")
-    return extract(payload.get("pages") if isinstance(payload, dict) else None)
+    if not isinstance(payload, dict) or payload.keys() != {"pages"}:
+        raise PluginError("Expected selected notice pages.", ERR_INVALID_INPUT)
+    return extract(payload["pages"])
 
 
 if __name__ == "__main__":

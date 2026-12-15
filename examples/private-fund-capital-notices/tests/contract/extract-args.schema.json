@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Capital notice extraction arguments",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["pages"],
+  "properties": {
+    "pages": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 40,
+      "items": {
+        "type": "object",
+        "required": ["page", "text"],
+        "additionalProperties": false,
+        "properties": {
+          "page": { "type": "integer", "minimum": 1, "maximum": 40 },
+          "text": { "type": "string", "maxLength": 60000 }
+        }
+      }
+    }
+  }
+}

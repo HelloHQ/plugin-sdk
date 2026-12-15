@@ -6,6 +6,13 @@ The initial English layout follows the [ILPA sample description letter](https://
 
 The app sends one selected notice per invocation with the same Tier‑1 JSON envelope used by Report Pack. The inner function is **extract**, with **pages** in its args. Each page has a 1-based **page** number and **text**. The result schema identifier is **hellohq.capital-notice.extraction@1**. Each suggested field contains **value**, **raw**, **page** and 1-based **line**. Amounts are decimal strings and dates are ISO calendar dates. The **needs_review** object maps unresolved fields to machine-readable reasons.
 
+When distinct call references or installments appear in the same PDF, the
+parser asks for manual review. Confirm one obligation in the host, then use
+**Review another obligation in this PDF** to review a separate row from the
+same already-authorized source. The schemas and synthetic cases under
+`tests/contract/` match the shared Capital Notices extraction contract in
+[Plugin Protocol](https://github.com/HelloHQ/plugin-protocol).
+
 ## Test in HelloHQ
 
 Run this from the plugin directory. It builds the plugin and serves the local manifest, package, and sample PDFs.

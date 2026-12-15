@@ -1,0 +1,204 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Capital notice extraction v1",
+  "type": "object",
+  "required": [
+    "schema",
+    "kind",
+    "fields",
+    "needs_review"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "hellohq.capital-notice.extraction@1"
+    },
+    "kind": {
+      "enum": [
+        "capital_call",
+        "amendment",
+        "withdrawal",
+        null
+      ]
+    },
+    "fields": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "administrator": {
+          "$ref": "#/$defs/evidence"
+        },
+        "fund": {
+          "$ref": "#/$defs/evidence"
+        },
+        "investor": {
+          "$ref": "#/$defs/evidence"
+        },
+        "investor_reference": {
+          "$ref": "#/$defs/evidence"
+        },
+        "call_reference": {
+          "$ref": "#/$defs/evidence"
+        },
+        "installment": {
+          "$ref": "#/$defs/evidence"
+        },
+        "issued_on": {
+          "$ref": "#/$defs/evidence"
+        },
+        "due_on": {
+          "$ref": "#/$defs/evidence"
+        },
+        "net_due": {
+          "$ref": "#/$defs/evidence"
+        },
+        "currency": {
+          "$ref": "#/$defs/evidence"
+        },
+        "gross": {
+          "$ref": "#/$defs/evidence"
+        },
+        "fees": {
+          "$ref": "#/$defs/evidence"
+        },
+        "offset": {
+          "$ref": "#/$defs/evidence"
+        },
+        "revision_reason": {
+          "$ref": "#/$defs/evidence"
+        }
+      }
+    },
+    "needs_review": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "unrecognized_notice",
+            "conflicting_values",
+            "multiple_obligations"
+          ]
+        },
+        "administrator": {
+          "$ref": "#/$defs/reason"
+        },
+        "fund": {
+          "$ref": "#/$defs/reason"
+        },
+        "investor": {
+          "$ref": "#/$defs/reason"
+        },
+        "investor_reference": {
+          "$ref": "#/$defs/reason"
+        },
+        "call_reference": {
+          "$ref": "#/$defs/reason"
+        },
+        "installment": {
+          "$ref": "#/$defs/reason"
+        },
+        "issued_on": {
+          "$ref": "#/$defs/reason"
+        },
+        "due_on": {
+          "$ref": "#/$defs/reason"
+        },
+        "net_due": {
+          "$ref": "#/$defs/reason"
+        },
+        "currency": {
+          "$ref": "#/$defs/reason"
+        },
+        "gross": {
+          "$ref": "#/$defs/reason"
+        },
+        "fees": {
+          "$ref": "#/$defs/reason"
+        },
+        "offset": {
+          "$ref": "#/$defs/reason"
+        },
+        "revision_reason": {
+          "$ref": "#/$defs/reason"
+        }
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "kind": {
+        "type": "null"
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "fields": {
+        "maxProperties": 0
+      },
+      "needs_review": {
+        "required": [
+          "kind"
+        ],
+        "maxProperties": 1
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "needs_review": {
+        "not": {
+          "required": [
+            "kind"
+          ]
+        }
+      }
+    }
+  },
+  "$defs": {
+    "reason": {
+      "enum": [
+        "missing",
+        "ambiguous_date",
+        "unrecognized_date",
+        "unrecognized_amount",
+        "conflicting_currency",
+        "unrecognized_currency",
+        "unrecognized_value",
+        "conflicting_values"
+      ]
+    },
+    "evidence": {
+      "type": "object",
+      "required": [
+        "value",
+        "raw",
+        "page",
+        "line"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "raw": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 40
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}

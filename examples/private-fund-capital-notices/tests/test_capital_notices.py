@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from hellohq_plugin_sdk.protocol import PluginError
+from jsonschema import Draft202012Validator
 
 from bundle import build
 from capital_notices import extract
@@ -181,8 +182,6 @@ def test_sidecar_runs_in_isolated_python(tmp_path: Path):
 
 
 def test_manifest():
-    from jsonschema import Draft202012Validator
-
     example = Path(__file__).resolve().parents[1]
     registry = Path(os.environ.get("HELLOHQ_PLUGIN_REGISTRY_DIR", example.parents[2] / "plugin-registry"))
     schema = registry / "schema/manifest.schema.json"
@@ -191,6 +190,35 @@ def test_manifest():
     manifest = json.loads((example / "manifest.json").read_text())
     Draft202012Validator(json.loads(schema.read_text())).validate(manifest)
     assert {entry["id"] for entry in manifest["permissions"]} == {"read:external_input"}
+
+
+_CONTRACT = Path(__file__).with_name("contract")
+_FIXTURES = json.loads((_CONTRACT / "extraction-v1.fixtures.json").read_text())
+
+
+@pytest.mark.parametrize("fixture", _FIXTURES, ids=[fixture["name"] for fixture in _FIXTURES])
+def test_shared_extraction_fixture(fixture):
+    args_validator = Draft202012Validator(json.loads((_CONTRACT / "extract-args.schema.json").read_text()))
+    result_validator = Draft202012Validator(json.loads((_CONTRACT / "extraction.schema.json").read_text()))
+    args_validator.validate(fixture["args"])
+    result = extract(fixture["args"]["pages"])
+    result_validator.validate(result)
+    assert result == fixture["result"]
+
+
+def test_contract_copies_match_canonical_source():
+    protocol = os.environ.get("HELLOHQ_PLUGIN_PROTOCOL_DIR")
+    canonical = Path(protocol) / "features/capital-notices" if protocol else None
+    if canonical is None or not canonical.is_dir():
+        pytest.skip("Set HELLOHQ_PLUGIN_PROTOCOL_DIR to the Capital Notices protocol checkout.")
+    for file in _CONTRACT.glob("*.json"):
+        assert file.read_bytes() == (canonical / file.name).read_bytes()
+
+
+def test_text_limit_uses_the_same_units_as_the_host():
+    with pytest.raises(PluginError) as error:
+        extract([{"page": 1, "text": "😀" * 30_001}])
+    assert error.value.code == "invalid_input"
 
 
 @pytest.mark.skipif(shutil.which("pdftotext") is None, reason="Poppler is required to test the synthetic PDF.")
