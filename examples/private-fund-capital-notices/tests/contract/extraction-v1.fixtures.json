@@ -1,0 +1,70 @@
+[
+  {
+    "name": "ordinary_call_crlf",
+    "args": {
+      "pages": [
+        {
+          "page": 2,
+          "text": "Capital Call Notice\r\nAdministrator: Cedar Services\r\nFund: Example Fund II\r\nInvestor: Example Family LP\r\nCall Reference: CC-27-01\r\nIssue Date: 2027-03-01\r\nDue Date: 2027-03-15\r\nAmount Due: USD 80,000.00"
+        }
+      ]
+    },
+    "result": {
+      "schema": "hellohq.capital-notice.extraction@1",
+      "kind": "capital_call",
+      "fields": {
+        "administrator": { "value": "Cedar Services", "raw": "Cedar Services", "page": 2, "line": 2 },
+        "fund": { "value": "Example Fund II", "raw": "Example Fund II", "page": 2, "line": 3 },
+        "investor": { "value": "Example Family LP", "raw": "Example Family LP", "page": 2, "line": 4 },
+        "call_reference": { "value": "CC-27-01", "raw": "CC-27-01", "page": 2, "line": 5 },
+        "issued_on": { "value": "2027-03-01", "raw": "2027-03-01", "page": 2, "line": 6 },
+        "due_on": { "value": "2027-03-15", "raw": "2027-03-15", "page": 2, "line": 7 },
+        "net_due": { "value": "80000", "raw": "USD 80,000.00", "page": 2, "line": 8 },
+        "currency": { "value": "USD", "raw": "USD 80,000.00", "page": 2, "line": 8 }
+      },
+      "needs_review": {}
+    }
+  },
+  {
+    "name": "unrecognized_funding_currency_and_reversed_due_date",
+    "args": {
+      "pages": [
+        {
+          "page": 1,
+          "text": "Capital Call Notice\nFund: Example Fund II\nInvestor: Example Family LP\nCall Reference: CC-27-02\nIssue Date: 2027-03-16\nDue Date: 2027-03-15\nAmount Due: ZZZ 1,000.00"
+        }
+      ]
+    },
+    "result": {
+      "schema": "hellohq.capital-notice.extraction@1",
+      "kind": "capital_call",
+      "fields": {
+        "fund": { "value": "Example Fund II", "raw": "Example Fund II", "page": 1, "line": 2 },
+        "investor": { "value": "Example Family LP", "raw": "Example Family LP", "page": 1, "line": 3 },
+        "call_reference": { "value": "CC-27-02", "raw": "CC-27-02", "page": 1, "line": 4 },
+        "issued_on": { "value": "2027-03-16", "raw": "2027-03-16", "page": 1, "line": 5 }
+      },
+      "needs_review": {
+        "administrator": "missing",
+        "due_on": "conflicting_values",
+        "net_due": "unrecognized_currency",
+        "currency": "unrecognized_currency"
+      }
+    }
+  },
+  {
+    "name": "equal_amount_distinct_installments",
+    "args": {
+      "pages": [
+        { "page": 1, "text": "Capital Call Notice\nInstallment: 1\nAmount Due: USD 40000" },
+        { "page": 2, "text": "Installment: 2\nAmount Due: USD 40000" }
+      ]
+    },
+    "result": {
+      "schema": "hellohq.capital-notice.extraction@1",
+      "kind": null,
+      "fields": {},
+      "needs_review": { "kind": "multiple_obligations" }
+    }
+  }
+]

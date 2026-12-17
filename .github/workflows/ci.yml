@@ -289,8 +289,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        example: [filings-companion, hello-calvinx, hello-python, macro-context, property-estimates, wallet-tracker]
+        example: [filings-companion, hello-calvinx, hello-python, macro-context, private-fund-capital-notices, property-estimates, wallet-tracker]
         python-version: ['3.11', '3.12']
+        include:
+          # This contract is under review. Keep the example paired with its
+          # reviewed revision until the contract is available on upstream main.
+          - example: private-fund-capital-notices
+            protocol_repository: drunisa007/plugin-protocol
+            protocol_ref: bd5723d7dd3e9d356813d6b04c756b81846218d2
     defaults:
       run:
         working-directory: examples/${{ matrix.example }}
@@ -304,8 +310,10 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          repository: HelloHQ/plugin-protocol
+          repository: ${{ matrix.protocol_repository || 'HelloHQ/plugin-protocol' }}
+          ref: ${{ matrix.protocol_ref }}
           path: _protocol
+          persist-credentials: false
 
       - uses: actions/checkout@v7
         with:
