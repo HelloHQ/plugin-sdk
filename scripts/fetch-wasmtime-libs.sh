@@ -64,8 +64,14 @@ fetch() {
   if [[ "$ext" == "zip" ]]; then
     if command -v unzip >/dev/null 2>&1; then
       unzip -oq "$WORK/capi.zip" -d "$WORK"
+    elif command -v powershell.exe >/dev/null 2>&1; then
+      # Git Bash can ship GNU tar, which cannot extract ZIP archives.
+      WASMTIME_ARCHIVE="$WORK/capi.zip" WASMTIME_EXTRACT_DIR="$WORK" \
+        powershell.exe -NoLogo -NoProfile -NonInteractive -Command \
+          "Expand-Archive -LiteralPath \$env:WASMTIME_ARCHIVE -DestinationPath \$env:WASMTIME_EXTRACT_DIR -Force -ErrorAction Stop"
     else
-      tar -xf "$WORK/capi.zip" -C "$WORK"   # bsdtar reads zip on Win/macOS
+      echo "Wasmtime ZIP extraction requires unzip or Windows PowerShell." >&2
+      exit 1
     fi
   else
     tar -xf "$WORK/capi.${ext}" -C "$WORK"
