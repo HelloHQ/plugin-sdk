@@ -64,6 +64,7 @@ class ReportLayout {
   private y = 0;
   private section = "";
   private readonly characters: Set<number>;
+  private readonly headingCharacters: Set<number>;
   private replacedCharacters = false;
 
   constructor(
@@ -74,20 +75,21 @@ class ReportLayout {
     private readonly title: string,
   ) {
     this.characters = new Set(body.getCharacterSet());
+    this.headingCharacters = heading === body ? this.characters : new Set(heading.getCharacterSet());
     this.page = this.addPage();
   }
 
   draw(block: ReportBlock): void {
     switch (block[0]) {
       case "h1":
-        this.paragraph(block[1], this.heading, 26, 6);
+        this.paragraph(block[1], this.headingFont(block[1]), 26, 6);
         break;
       case "h2":
         this.section = block[1];
         if (block[2] === "appendix") this.page = this.addPage();
         this.reserve(68);
         this.y -= 12;
-        this.paragraph(block[1], this.heading, 14, 6);
+        this.paragraph(block[1], this.headingFont(block[1]), 14, 6);
         break;
       case "p":
         this.paragraph(block[1], this.body, 10, 8);
@@ -134,6 +136,13 @@ class ReportLayout {
 
   private reserve(height: number): void {
     if (this.y - height < bottom) this.page = this.addPage();
+  }
+
+  private headingFont(text: string): PDFFont {
+    for (const character of text) {
+      if (!this.headingCharacters.has(character.codePointAt(0)!)) return this.body;
+    }
+    return this.heading;
   }
 
   private textForFont(text: string): string {

@@ -32,6 +32,29 @@ export function draftForSelection(
   return [...selection].every(id => previous.has(id)) ? draft : null;
 }
 
+export function prepareMeetingDraft(
+  report: MeetingReport,
+  previous: MeetingDraft | null,
+): { draft: MeetingDraft; sameSelection: boolean } {
+  const draft = {
+    report,
+    brief: report.opening_brief ?? "",
+    discussion: report.discussion_prompts?.join("\n") ?? "",
+  };
+  if (!previous) return { draft, sameSelection: false };
+
+  const selection = new Set(report.model.portfolios.map(({ id }) => id));
+  const sameSelection = draftForSelection(previous, selection) !== null;
+  // On a new selection, regenerate untouched suggestions from the new figures.
+  if (sameSelection || previous.brief !== (previous.report.opening_brief ?? "")) {
+    draft.brief = previous.brief;
+  }
+  if (sameSelection || previous.discussion !== (previous.report.discussion_prompts?.join("\n") ?? "")) {
+    draft.discussion = previous.discussion;
+  }
+  return { draft, sameSelection };
+}
+
 export function revisionArgs(revision: RevisionRef | null) {
   return revision ? { id: revision.id, version: revision.version } : {};
 }

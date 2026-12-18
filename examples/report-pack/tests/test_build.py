@@ -166,6 +166,9 @@ def test_bundled_pdf_renders_a_multipage_a4_report(lang: str) -> None:
         portfolio_ids=list(portfolios),
         utc_offset_minutes=420,
     )
+    # Confirmed reporting group names appear in headings in both report types.
+    adjusted = "Adjusted group totals" if lang == "en" else "集团调整后合计"
+    report["blocks"].insert(1, ["h2", f"{adjusted} · Family 家族集团"])
     subprocess.run(
         [
             "node",
@@ -194,7 +197,9 @@ try {
   assert.equal(preview.numPages, pdf.getPageCount());
   const text = await (await preview.getPage(1)).getTextContent();
   const words = text.items.map(item => item.str ?? "").join(" ");
-  assert.ok(words.replace(/\s+/g, "").includes(pdf.getTitle().replace(/\s+/g, "")));
+  const packed = (text) => text.replace(/\s+/g, "");
+  assert.ok(packed(words).includes(packed(pdf.getTitle())));
+  assert.ok(packed(words).includes(packed(blocks[1][1])));
 } finally {
   await load.destroy();
 }
@@ -208,7 +213,7 @@ try {
     )
 
 
-def test_meeting_draft_is_reused_only_for_same_portfolios() -> None:
+def test_meeting_draft_keeps_edits_without_reusing_a_changed_selection() -> None:
     subprocess.run(
         [
             "node",
@@ -217,11 +222,15 @@ def test_meeting_draft_is_reused_only_for_same_portfolios() -> None:
             "-e",
             r"""
 import assert from "node:assert/strict";
-import { draftForSelection } from "./src/meeting.ts";
+import { draftForSelection, prepareMeetingDraft } from "./src/meeting.ts";
 
 const draft = {
-  report: { model: { portfolios: [{ id: "trust" }, { id: "family" }] } },
-  brief: "Keep this brief when refreshing the same portfolios.",
+  report: {
+    model: { portfolios: [{ id: "trust" }, { id: "family" }] },
+    opening_brief: "Review the figures for the trust and family portfolios.",
+    discussion_prompts: ["Request the trust statement."],
+  },
+  brief: "Bring the previous meeting notes.",
   discussion: "Review the existing valuations.",
 };
 assert.equal(draftForSelection(draft, new Set(["trust", "family"])), draft);
@@ -230,6 +239,31 @@ assert.equal(draftForSelection(draft, new Set(["trust", "holdings"])), null);
 assert.equal(draftForSelection(draft, new Set(["trust"])), null);
 assert.equal(draftForSelection(draft, new Set(["trust", "family", "holdings"])), null);
 assert.equal(draftForSelection(null, new Set(["trust"])), null);
+
+const refreshed = prepareMeetingDraft(draft.report, draft);
+assert.equal(refreshed.sameSelection, true);
+assert.deepEqual(refreshed.draft, draft);
+
+const report = {
+  model: { portfolios: [{ id: "trust" }, { id: "holdings" }] },
+  opening_brief: "Review the new selection.",
+  discussion_prompts: ["Request the holdings statement."],
+};
+const changed = prepareMeetingDraft(report, draft);
+assert.equal(changed.sameSelection, false);
+assert.deepEqual(changed.draft, { ...draft, report });
+
+const untouchedBrief = { ...draft, brief: draft.report.opening_brief, discussion: "" };
+assert.deepEqual(prepareMeetingDraft(report, untouchedBrief).draft, {
+  report,
+  brief: report.opening_brief,
+  discussion: "",
+});
+assert.deepEqual(prepareMeetingDraft(report, null).draft, {
+  report,
+  brief: report.opening_brief,
+  discussion: report.discussion_prompts.join("\n"),
+});
 """,
         ],
         cwd=EXAMPLE_DIR / "ui",

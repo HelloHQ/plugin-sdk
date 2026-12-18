@@ -3,7 +3,7 @@
 import { HQHost, HQHostError, HQPermissionError, type PortfolioName } from "@hellohq/plugin-sdk";
 import type { Lang, Report, ReportType, StandardReport, TextFormat } from "./report";
 import {
-  draftForSelection, encodePdf, hasComparativeClaim, meetingBlocks, revisionArgs,
+  draftForSelection, encodePdf, hasComparativeClaim, meetingBlocks, prepareMeetingDraft, revisionArgs,
   type MeetingDraft, type RevisionRef, type StoredRevision,
 } from "./meeting";
 
@@ -59,6 +59,7 @@ const english = {
   checkedRevision: "Checked revision {version}. Save PDF exports this exact copy.",
   refreshFigures: "Refresh figures",
   changedFigures: "Figures refreshed. Review your brief and discussion points against the new preview.",
+  changedPortfolios: "Portfolios changed. Review the brief and discussion points for the new selection before confirming.",
   figuresAvailable: "Updated figures are available. Refresh for a new draft, or save this checked revision.",
   saveChecked: "Save checked PDF",
   unsupportedClaim: "Needs review. One snapshot cannot establish a change over time. Try wording such as “Review USD exposure against dated statements.”",
@@ -126,6 +127,7 @@ const UI: Record<Lang, typeof english> = {
     checkedRevision: "已确认版本 {version}。保存 PDF 将导出此版本。",
     refreshFigures: "刷新数据",
     changedFigures: "数据已刷新。请对照新预览检查简报和讨论要点。",
+    changedPortfolios: "所选投资组合已更改。确认前，请按新的投资组合范围复核简报和讨论要点。",
     figuresAvailable: "已有更新的数据。可以刷新并生成新草稿，或保存当前已确认版本。",
     saveChecked: "保存已确认的 PDF",
     unsupportedClaim: "需要复核。单期数据无法证明变化。可改为“根据有日期的对账单核对美元敞口”。",
@@ -206,7 +208,7 @@ let activeRevision: RevisionRef | null = null;
 let revisions: RevisionRef[] = [];
 let draftDirty = false;
 let revisionConflict = false;
-let figuresRefreshed = false;
+let draftReviewNotice: "changedFigures" | "changedPortfolios" | null = null;
 let figuresAvailable = false;
 let exportRecovery: "pending" | "unknown" | null = null;
 
@@ -370,8 +372,8 @@ async function generateReport(): Promise<void> {
   if (namesLoading || saving || !selectedIds.size) return;
   invalidateReport();
   const signal = startPreview();
-  const previousDraft = draftForSelection(meetingDraft, selectedIds);
-  const previousText = previousDraft ? { brief: brief.value, discussion: discussion.value } : null;
+  // The host starts a new WebView session when the family workspace changes.
+  const previousDraft = meetingDraft && { ...meetingDraft, brief: brief.value, discussion: discussion.value };
   const requestedLang = lang;
   const requestedType = reportType.value as ReportType;
   const args = reportArgs(requestedLang, requestedType);
@@ -387,15 +389,12 @@ async function generateReport(): Promise<void> {
       throw new Error(t("unavailableReport"));
     }
     if (report.report_type === "family_meeting") {
-      if (!previousDraft) activeRevision = null;
-      meetingDraft = {
-        report,
-        brief: previousText?.brief ?? report.opening_brief ?? "",
-        discussion: previousText?.discussion ?? report.discussion_prompts?.join("\n") ?? "",
-      };
+      const { draft, sameSelection } = prepareMeetingDraft(report, previousDraft);
+      if (!sameSelection) activeRevision = null;
+      meetingDraft = draft;
       brief.value = meetingDraft.brief;
       discussion.value = meetingDraft.discussion;
-      figuresRefreshed = previousDraft !== null;
+      draftReviewNotice = previousDraft && (sameSelection ? "changedFigures" : "changedPortfolios");
       figuresAvailable = false;
       draftDirty = true;
       revisionConflict = false;
@@ -492,7 +491,7 @@ async function reopenRevision(): Promise<void> {
     discussion.value = saved.draft.discussion;
     selectedIds.clear();
     for (const id of saved.portfolios) selectedIds.add(id);
-    figuresRefreshed = false;
+    draftReviewNotice = null;
     figuresAvailable = false;
     draftDirty = false;
     revisionConflict = false;
@@ -534,7 +533,7 @@ async function updateMeetingDraft(separate = false): Promise<void> {
     draftDirty = true;
     meetingDraft = { ...meetingDraft!, brief: brief.value, discussion: discussion.value };
     current = await renderReport(meetingDraft.report, startPreview(), meetingDraft);
-    figuresRefreshed = false;
+    draftReviewNotice = null;
     exportRecovery = null;
     updatePreview();
     await persistDraft(separate);
@@ -547,7 +546,7 @@ async function approveDraft(): Promise<void> {
     const result = await host.compute<RevisionRef | { status: "conflict" }>("report_pack_check_revision", revisionArgs(activeRevision));
     revisionConflict = "status" in result;
     if (!("status" in result)) activeRevision = result;
-    figuresRefreshed = false;
+    draftReviewNotice = null;
     await loadRevisions();
   });
 }
@@ -633,7 +632,7 @@ function syncMeetingControls(meeting: boolean, busy: boolean): void {
   reviewStatus.textContent = revisionConflict ? t("revisionConflict")
     : unsupported ? t("unsupportedClaim")
     : figuresAvailable ? t("figuresAvailable")
-    : figuresRefreshed ? t("changedFigures")
+    : draftReviewNotice ? t(draftReviewNotice)
     : draftDirty ? t("unsavedEdits")
     : activeRevision ? t(activeRevision.checked ? "checkedRevision" : "draftRevision", { version: activeRevision.version })
     : !meetingEditable ? t("previewOnly") : "";
