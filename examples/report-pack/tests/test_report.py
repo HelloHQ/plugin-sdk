@@ -1574,6 +1574,125 @@ def test_generate_without_now_uses_the_current_time() -> None:
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", out["generated_at"])
 
 
+@pytest.mark.parametrize(
+    ("lang", "clock", "heading"),
+    [
+        ("en", "Nov 25, 2026 at 7:08 PM (Bangkok time)", "Portfolio breakdown"),
+        ("zh-Hans", "2026年11月25日 下午7:08（曼谷时间）", "投资组合明细"),
+    ],
+)
+def test_scoped_report_uses_device_clock_in_every_document(
+    lang, clock, heading
+) -> None:
+    context = fx.ctx(
+        fx.names(("home", "Singapore Home")), fx.totals(home={SGD: (12, 3)})
+    )
+    now = datetime(2026, 11, 25, 12, 8, tzinfo=timezone.utc)
+    report = plugin.generate(
+        context,
+        lang,
+        now,
+        portfolio_ids=["home"],
+        time_zone="Asia/Bangkok",
+        utc_offset_minutes=420,
+    )
+    assert report["generated_at"] == "2026-11-25T12:08:00Z"
+    assert report["display_time"] == clock
+    assert ("h2", heading) in report["blocks"]
+    assert {block[4] for block in report["blocks"] if block[0] == "table"} == {
+        "currency_totals",
+        "portfolios",
+    }
+    assert any(block[0] == "p" and clock in block[1] for block in report["blocks"])
+    for doc in report["documents"].values():
+        assert clock in doc["content"] and heading in doc["content"]
+        assert "UTC" not in doc["content"]
+
+
+def test_scoped_clock_offset_fallback_preserves_the_instant_and_local_file_date() -> (
+    None
+):
+    context = fx.ctx(fx.names(("p", "Portfolio")), fx.totals(p={USD: 5}))
+    now = datetime(2026, 11, 25, 20, 8, tzinfo=timezone.utc)
+    report = plugin.generate(
+        context, now=now, portfolio_ids=["p"], utc_offset_minutes=345
+    )
+    assert report["generated_at"] == "2026-11-25T20:08:00Z"
+    assert report["display_time"] == "Nov 26, 2026 at 1:53 AM (local time)"
+    assert (
+        report["documents"]["text"]["filename"]
+        == "hellohq-family-report-2026-11-26-en.txt"
+    )
+
+
+@pytest.mark.parametrize(
+    "ids", [[], None, [" "], [42], ["deleted"], ["known", "deleted"]]
+)
+def test_scoped_report_rejects_an_empty_or_unavailable_selection(ids) -> None:
+    context = fx.ctx(fx.names(("known", "Known")), fx.totals(known={SGD: 1}))
+    with pytest.raises(PluginError) as error:
+        plugin.generate(context, portfolio_ids=ids)
+    assert error.value.code == "invalid_input"
+
+
+def test_scoped_report_distinguishes_zero_from_missing_figures() -> None:
+    totals = fx.totals(zero={SGD: fx.split_row(SGD, 0, assets_as_of=fx.ASSETS_AS_OF)})
+    totals["portfolios"][0]["coverage"] = {
+        "assets": fx.valuation_counts(1),
+        "debts": fx.valuation_counts(0),
+    }
+    context = fx.ctx(
+        fx.names(("zero", "Zero balance"), ("missing", "Missing balance")),
+        totals,
+    )
+    out = plugin.generate(context, portfolio_ids=["zero", "missing", "zero"])
+    assert out["data_status"] == "partial"
+    assert out["model"]["summary"]["portfolio_count"] == 2
+    text = out["documents"]["text"]["content"]
+    assert "Zero balance | SGD | 0.00" in text
+    assert "Missing balance | — | Not available" in text
+    assert "Figures are available for 1 of 2 selected portfolios." in text
+
+
+def test_scoped_report_withholds_net_worth_for_incomplete_debt_coverage() -> None:
+    rows = fx.totals(p={SGD: 100})
+    rows["portfolios"][0]["coverage"] = {
+        "assets": fx.valuation_counts(1, missing=1),
+        "debts": fx.valuation_counts(0, invalid=1),
+    }
+    total = rows["portfolios"][0]["totals"][0]
+    total["assets_earliest_as_of"] = "2026-01-01"
+    context = fx.ctx(fx.names(("p", "Family")), rows)
+    report = plugin.generate(context, now=fx.NOW, portfolio_ids=["p"])
+    assert report["data_status"] == "partial"
+    (combined,) = report["model"]["combined_totals"]
+    assert combined["total_assets"] == "100"
+    assert combined["total_liabilities"] is None
+    assert combined["net_worth"] is None
+    (portfolio,) = report["model"]["portfolios"]
+    assert portfolio["totals"][0]["assets_earliest_as_of"] == "2026-01-01"
+    for document in report["documents"].values():
+        text = document["content"]
+        assert "Valuation coverage" in text
+        assert "1 missing" in text and "1 unreadable" in text
+        assert "No usable value" in text and "2026-01-01" in text
+
+
+def test_scoped_report_cannot_verify_coverage_from_older_payload() -> None:
+    context = fx.ctx(fx.names(("p", "Family")), fx.totals(p={SGD: 100}))
+    report = plugin.generate(context, now=fx.NOW, portfolio_ids=["p"])
+    assert report["data_status"] == "partial"
+    assert report["model"]["combined_totals"][0]["net_worth"] is None
+    assert "Valuation coverage is unavailable" in report["documents"]["text"]["content"]
+
+
+def test_scoped_report_bounds_the_sidecar_result(monkeypatch) -> None:
+    context = fx.ctx(fx.names(("p", "Local")), fx.totals(p={SGD: 1}))
+    monkeypatch.setattr(plugin, "_MAX_SCOPED_REPORT_BYTES", 1)
+    with pytest.raises(PluginError, match="Select fewer portfolios"):
+        plugin.generate(context, portfolio_ids=["p"])
+
+
 def test_control_characters_inside_names_are_dropped() -> None:
     context = fx.ctx(fx.names(("a", "Ca\x00sh\x07 \x1b[31mred")), fx.totals(a={USD: 1}))
     assert model(context)["portfolios"][0]["name"] == "Cash [31mred"
@@ -1584,3 +1703,48 @@ def test_dispatch_rejects_unknown_functions_and_tolerates_odd_arguments() -> Non
         plugin.dispatch("run", {"context": {}, "input": {"function": "nope"}})
     for odd in (None, "x", {}, {"input": "x"}, {"input": {"args": "x"}}):
         assert plugin.dispatch("run", odd)["data_status"] == "no_portfolios"
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_report_templates_share_totals_but_keep_the_meeting_brief_compact(lang):
+    context = fx.ctx(
+        fx.names(("family", "Family savings")),
+        fx.totals(family={fx.SGD: (125000, 30000), fx.USD: (18000, 0)}),
+    )
+    args = {"portfolio_ids": ["family"], "now": fx.NOW}
+    net_worth = plugin.generate(context, lang, report_type="net_worth", **args)
+    brief = plugin.generate(context, lang, report_type="family_meeting", **args)
+    with_appendix = plugin.generate(
+        context,
+        lang,
+        report_type="family_meeting",
+        include_portfolio_appendix=True,
+        **args,
+    )
+    assert [report["report_type"] for report in (net_worth, brief)] == [
+        "net_worth",
+        "family_meeting",
+    ]
+    assert net_worth["model"] == brief["model"] == with_appendix["model"]
+    assert net_worth["blocks"][0][1] == plugin.STRINGS[lang]["net_worth_title"]
+    assert brief["blocks"][0][1] == plugin.STRINGS[lang]["doc_title"]
+    totals = next(b for b in brief["blocks"] if b[0] == "table")
+    assert totals[4] == "currency_totals"
+    assert {row[0] for row in totals[2]} == {"USD", "SGD"}
+    assert all(row[4] != "—" for row in totals[2])
+    assert not any(b[0] == "table" and b[4] == "portfolios" for b in brief["blocks"])
+    assert with_appendix["blocks"][: len(brief["blocks"])] == brief["blocks"]
+    assert with_appendix["blocks"][len(brief["blocks"])][2] == "appendix"
+    assert any(
+        b[0] == "table" and b[4] == "portfolios" for b in with_appendix["blocks"]
+    )
+
+
+def test_appendix_requires_the_family_meeting_template():
+    with pytest.raises(plugin.PluginError, match="appendix belongs"):
+        plugin.generate(
+            {},
+            portfolio_ids=["family"],
+            report_type="net_worth",
+            include_portfolio_appendix=True,
+        )

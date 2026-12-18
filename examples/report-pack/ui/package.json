@@ -6,11 +6,14 @@
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
-    "build": "esbuild src/main.ts --bundle --format=esm --target=es2022 --legal-comments=none --outfile=dist/ui.js && cp index.html styles.css hq-bundle.json dist/",
+    "build": "esbuild ui=src/main.ts pdf=src/pdf.ts pdf_preview=src/pdf_preview.ts --bundle --format=esm --target=es2022 --loader:.ttf=binary --external:./pdf.js --external:./pdf_preview.js --external:./pdf-renderer.js --external:./pdf-worker.js --minify-whitespace --drop:console --legal-comments=none --outdir=dist && cp index.html styles.css hq-bundle.json THIRD_PARTY_NOTICES.txt dist/ && cp node_modules/pdfjs-dist/legacy/build/pdf.min.mjs dist/pdf-renderer.js && cp node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs dist/pdf-worker.js && cp node_modules/pdfjs-dist/LICENSE dist/PDFJS-LICENSE.txt",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@hellohq/plugin-sdk": "file:../../../sdks/js"
+    "@hellohq/plugin-sdk": "file:../../../sdks/js",
+    "@pdf-lib/fontkit": "1.1.1",
+    "pdf-lib": "1.17.1",
+    "pdfjs-dist": "6.5.438"
   },
   "devDependencies": {
     "esbuild": "^0.28.0",
