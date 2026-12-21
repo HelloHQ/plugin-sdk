@@ -42,9 +42,9 @@
     "webview"
   ],
   "devDependencies": {
-    "@bytecodealliance/componentize-js": "^0.23.0",
-    "@bytecodealliance/jco": "^1.35.0",
-    "typescript": "^7.0.2"
+    "@bytecodealliance/componentize-js": "^0.25.0",
+    "@bytecodealliance/jco": "^1.44.0",
+    "typescript": "^7.1.2"
   },
   "overrides": {
     "decompress": "npm:@xhmikosr/decompress@^11.1.3",
