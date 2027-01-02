@@ -23,8 +23,6 @@ Future<void> main(List<String> args) async {
   } on UsageException catch (e) {
     stderr.writeln(e);
     exitCode = 64;
-  } finally {
-    await endPrompts();
   }
 }
 

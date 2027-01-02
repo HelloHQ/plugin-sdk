@@ -265,27 +265,37 @@ Future<ProcessResult> runWithStdin(
   Duration? timeout,
 }) async {
   final process = await Process.start(executable, arguments);
-  final out = process.stdout.transform(systemEncoding.decoder).join();
-  final err = process.stderr.transform(systemEncoding.decoder).join();
+  final out = <int>[];
+  final err = <int>[];
+  final outSub = process.stdout.listen(out.addAll);
+  final errSub = process.stderr.listen(err.addAll);
+  final read = (outSub.asFuture<void>(), errSub.asFuture<void>()).wait;
   try {
     process.stdin.add(utf8.encode(stdin));
     await process.stdin.close();
   } on IOException {
     // The command ended without reading it; its exit code says why.
   }
-  var done = (process.exitCode, out, err).wait;
+  var done = (process.exitCode, read).wait;
   if (timeout != null) {
     // The output too: a child of the command can keep it open.
     done = done.timeout(
       timeout,
       onTimeout: () {
         process.kill();
+        outSub.cancel();
+        errSub.cancel();
         throw TimeoutException('$executable did not finish', timeout);
       },
     );
   }
-  final (exit, stdoutText, stderrText) = await done;
-  return ProcessResult(process.pid, exit, stdoutText, stderrText);
+  final (exit, _) = await done;
+  return ProcessResult(
+    process.pid,
+    exit,
+    systemEncoding.decode(out),
+    systemEncoding.decode(err),
+  );
 }
 
 const String _encryptedPem = '-----BEGIN ENCRYPTED PRIVATE KEY-----';

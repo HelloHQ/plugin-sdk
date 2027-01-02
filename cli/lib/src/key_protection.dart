@@ -9,9 +9,9 @@
 //
 // Keys made by hqplugin 0.1 are unencrypted. They still sign, with a warning,
 // until `hqplugin keys protect` encrypts them.
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:hqplugin/src/author_signing.dart';
 import 'package:hqplugin/src/secrets/secret_store.dart';
@@ -52,6 +52,11 @@ class KeyProtection {
       json = jsonDecode(file.readAsStringSync());
     } on FormatException {
       // Refused below.
+    } on FileSystemException catch (ex) {
+      throw SignerException(
+        66,
+        'could not read ${file.path}: ${ex.osError?.message ?? ex.message}',
+      );
     }
     if (json is Map && json['version'] == 1) {
       final id = json['keychain_entry'];
@@ -85,9 +90,6 @@ class KeyProtection {
 /// Asks a person for a passphrase without showing it. Null: nobody to ask.
 typedef PassphrasePrompt = Future<String?> Function(String question);
 
-/// Standard input by line, kept because it can be listened to only once.
-StreamIterator<String>? _typed;
-
 Future<String?> promptOnTerminal(String question) async {
   // Not stderr.hasTerminal: that is false for a terminal of unknown size.
   if (!stdin.hasTerminal || stdioType(stderr) != StdioType.terminal) {
@@ -113,10 +115,9 @@ Future<String?> promptOnTerminal(String question) async {
   try {
     stdin.echoMode = false;
     stderr.write(question);
-    final typed = _typed ??= StreamIterator(
-      stdin.transform(systemEncoding.decoder).transform(const LineSplitter()),
-    );
-    return await typed.moveNext() ? typed.current : null;
+    // In another isolate, since it blocks and signals would wait for it. The
+    // stdin stream will not do: it closes the terminal at Ctrl-D.
+    return await Isolate.run(() => stdin.readLineSync());
   } finally {
     restore();
     for (final s in signals) {
@@ -124,9 +125,6 @@ Future<String?> promptOnTerminal(String question) async {
     }
   }
 }
-
-/// Lets go of standard input, which otherwise keeps the program running.
-Future<void> endPrompts() async => _typed?.cancel();
 
 /// Where passphrases and keychain secrets come from in one run.
 class KeySecrets {

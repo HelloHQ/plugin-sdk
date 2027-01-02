@@ -340,7 +340,7 @@ void main() {
         file('pass', _pass),
       ]);
       expect(r.exitCode, 65, reason: '${r.stderr}');
-      expect('${r.stderr}', contains('is working on'));
+      expect('${r.stderr}', contains('is working on '));
       expect(encrypted(dir), isFalse);
     });
 

@@ -203,7 +203,8 @@ Future<int> runKeysProtect(
     } on FileSystemException {
       throw SignerException(
         65,
-        'another `hqplugin keys protect` is working on $dir.',
+        'could not lock $dir: another `hqplugin keys protect` is working on '
+        'it, or its disk does not support locks.',
       );
     }
     return await _protect(
