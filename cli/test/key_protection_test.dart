@@ -567,15 +567,15 @@ void main() {
 
     test('a real file is listed for this Windows user alone', () async {
       final path = file('a.pem', 'x');
-      await restrictToUser(path);
-      final acl = await Process.run(
-        p.windows.join(
-          windowsSystemDirectory(Platform.environment),
-          'icacls.exe',
-        ),
-        [path],
+      final icacls = p.windows.join(
+        windowsSystemDirectory(Platform.environment),
+        'icacls.exe',
       );
-      expect(':('.allMatches('${acl.stdout}'), hasLength(1));
+      // An entry set on the file itself, for Everyone.
+      await Process.run(icacls, [path, '/grant', '*S-1-1-0:R']);
+      await restrictToUser(path);
+      final acl = '${(await Process.run(icacls, [path])).stdout}';
+      expect(':('.allMatches(acl), hasLength(1), reason: acl);
       expect(File(path).readAsStringSync(), 'x');
     }, testOn: 'windows');
   });

@@ -20,10 +20,16 @@ Future<void> restrictToUser(String path, {bool directory = false}) async {
     if (who.exitCode != 0 || sid == null) {
       throw SignerException(70, 'could not tell which Windows user this is.');
     }
-    r = await Process.run(
-      p.windows.join(system, 'icacls.exe'),
-      icaclsArguments(path, sid, directory: directory),
-    );
+    final icacls = p.windows.join(system, 'icacls.exe');
+    // First back to inherited access only: the grant below leaves entries that
+    // were set on the file itself.
+    final reset = await Process.run(icacls, [path, '/reset']);
+    r = reset.exitCode != 0
+        ? reset
+        : await Process.run(
+            icacls,
+            icaclsArguments(path, sid, directory: directory),
+          );
   } else {
     r = await Process.run('chmod', [directory ? '700' : '600', path]);
   }
