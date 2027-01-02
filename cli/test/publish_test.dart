@@ -6,6 +6,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:hqplugin/src/author_signing.dart';
+import 'package:hqplugin/src/key_protection.dart';
+import 'package:hqplugin/src/keys_cmd.dart';
 import 'package:hqplugin/src/publish.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -123,6 +125,9 @@ class FakeWorld {
   /// clone have scripts/author-signatures.mjs, an author-signatures.json
   /// already in the clone, and what the registry's check answers.
   final openssl = FakeOpenSsl();
+
+  /// True: openssl is the real one, not [openssl].
+  bool realOpenSsl = false;
   bool registrySupportsAuthorSigs = true;
   bool cloneHasAuthorScript = true;
   String? cloneSidecar;
@@ -210,6 +215,7 @@ class FakeWorld {
       return _ok('$exe version 1\n');
     }
     if (exe == 'openssl' || exe.contains('openssl')) {
+      if (realOpenSsl) return Process.run(exe, args);
       return openssl.call(exe, args);
     }
     if (exe == 'gh') return _gh(args);
@@ -388,6 +394,7 @@ Future<Result> _publish(
   bool firstParty = false,
   String? signKey,
   String? opensslPath,
+  KeySecrets? keySecrets,
   Map<String, String> environment = const {},
   int maxArtifactBytes = kMaxArtifactBytes,
 }) async {
@@ -408,6 +415,7 @@ Future<Result> _publish(
     firstParty: firstParty,
     signKeyDir: signKey,
     opensslPath: opensslPath,
+    keySecrets: keySecrets,
     environment: environment,
     out_: out,
     err_: err,
@@ -3061,6 +3069,51 @@ This plugin declares Verified-only capabilities (`execution_mode: sidecar`, `ai:
         }
       },
     );
+  });
+
+  group('encrypted author keys', () {
+    final caps = detectOpenSsl();
+
+    test('are unlocked for a plan, or the run stops (exit 66)', () async {
+      final secrets = testSecrets();
+      final keys = p.join(tempDir('hqplugin_publish_keys_').path, 'k');
+      expect(
+        await runKeysGenerate(
+          KeysContext(
+            opensslPath: caps.executable,
+            environment: const {},
+            secrets: secrets,
+            out_: StringBuffer(),
+            err_: StringBuffer(),
+          ),
+          outDir: keys,
+        ),
+        0,
+      );
+      final w = FakeWorld()
+        ..realOpenSsl = true
+        ..served[_servedWasmUrl] = _wasmA;
+      final r = await _publish(
+        w,
+        _pluginDir(_manifest()),
+        signKey: keys,
+        opensslPath: caps.executable,
+        keySecrets: secrets,
+      );
+      expect(r.code, 0, reason: '$r');
+      expect(r.out, contains('author signatures: would sign statement'));
+      expect(r.err, isNot(contains('not encrypted')));
+
+      final locked = await _publish(
+        w,
+        _pluginDir(_manifest()),
+        signKey: keys,
+        opensslPath: caps.executable,
+        keySecrets: testSecrets(),
+      );
+      expect(locked.code, 66);
+      expect(locked.err, contains('has no entry for the keys'));
+    }, skip: skipUnlessPq(caps));
   });
 
   group('permissionDelta', () {

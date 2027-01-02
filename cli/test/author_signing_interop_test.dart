@@ -59,22 +59,31 @@ class _Author {
   String get mlKey => p.join(dir.path, kMlDsa65KeyFile);
 }
 
+final _secrets = testSecrets();
+
 Future<_Author> _newAuthor() async {
   final dir = tempDir('hqplugin_interop_keys_');
   final err = StringBuffer();
   final code = await runKeysGenerate(
+    KeysContext(
+      opensslPath: _caps.executable,
+      environment: const {},
+      secrets: _secrets,
+      out_: StringBuffer(),
+      err_: err,
+    ),
     outDir: dir.path,
-    opensslPath: _caps.executable,
-    environment: const {},
-    out_: StringBuffer(),
-    err_: err,
   );
   expect(code, 0, reason: '$err');
   final tool = OpenSslTool(
     run: (e, a) => Process.run(e, a),
     executable: _caps.executable,
   );
-  final signer = await OpenSslHybridSigner.open(tool, dir.path);
+  final signer = await OpenSslHybridSigner.open(
+    tool,
+    dir.path,
+    unlock: _secrets.unlock,
+  );
   final pub = Map<String, String>.from(
     jsonDecode(File(p.join(dir.path, kPublicKeysFile)).readAsStringSync())
         as Map,
@@ -315,6 +324,7 @@ void main() {
       final code = await runPublish(
         submit: true,
         signKeyDir: signer.dir.path,
+        keySecrets: _secrets,
         opensslPath: _caps.executable,
         environment: const {},
         out_: out,
@@ -367,14 +377,30 @@ void main() {
         final work = tempDir('hqplugin_interop_sign_');
         final manifestFile = File(p.join(work.path, 'manifest.json'))
           ..writeAsStringSync(jsonEncode(manifest));
+        // The script's openssl would ask for the passphrase on a terminal.
+        Future<String> plain(String key) async {
+          final copy = p.join(work.path, p.basename(key));
+          final r = await runWithStdin(_caps.executable, [
+            'pkey',
+            '-in',
+            key,
+            '-passin',
+            'stdin',
+            '-out',
+            copy,
+          ], '${a.tool.keyPassphrase}\n');
+          expect(r.exitCode, 0, reason: '${r.stderr}');
+          return copy;
+        }
+
         final r = await runNode([
           p.join(registryRoot().path, 'scripts', 'author-signatures.mjs'),
           'sign',
           manifestFile.path,
           '--ed25519-key',
-          a.edKey,
+          await plain(a.edKey),
           '--mldsa-key',
-          a.mlKey,
+          await plain(a.mlKey),
         ]);
         expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
         final text = File(

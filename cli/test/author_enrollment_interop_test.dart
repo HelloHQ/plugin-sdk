@@ -45,16 +45,21 @@ String? _skipRegistry() {
   return skipUnlessNodeMlDsa();
 }
 
+final _secrets = testSecrets();
+
 /// Keys made by `keys generate` with the real openssl.
 Future<Directory> _newKeys() async {
   final dir = tempDir('hqplugin_enroll_keys_');
   final err = StringBuffer();
   final code = await runKeysGenerate(
+    KeysContext(
+      opensslPath: _caps.executable,
+      environment: const {},
+      secrets: _secrets,
+      out_: StringBuffer(),
+      err_: err,
+    ),
     outDir: dir.path,
-    opensslPath: _caps.executable,
-    environment: const {},
-    out_: StringBuffer(),
-    err_: err,
   );
   expect(code, 0, reason: '$err');
   return dir;
@@ -88,6 +93,7 @@ Future<_Run> _enroll(
     oidcSubject: subject,
     opensslPath: _caps.executable,
     registryDir: registry?.path,
+    secrets: _secrets,
     environment: const {},
     currentDirectory: work.path,
     out_: out,
@@ -476,7 +482,16 @@ void main() {
         workingDirectory: Directory.current.path,
         environment: env,
       );
-      final gen = await hqplugin(['keys', 'generate', '--out', keys]);
+      final passphrase = File(p.join(dir.path, 'passphrase'))
+        ..writeAsStringSync('a passphrase for this test\n');
+      final gen = await hqplugin([
+        'keys',
+        'generate',
+        '--out',
+        keys,
+        '--new-passphrase-file',
+        passphrase.path,
+      ]);
       expect(gen.exitCode, 0, reason: '${gen.stdout}${gen.stderr}');
       expect('${gen.stdout}', contains('keys enroll'));
 
@@ -486,6 +501,8 @@ void main() {
         'enroll',
         '--keys',
         keys,
+        '--passphrase-file',
+        passphrase.path,
         '--slug',
         'acme-labs',
         '--prefix',
@@ -509,6 +526,8 @@ void main() {
         'enroll',
         '--keys',
         keys,
+        '--passphrase-file',
+        passphrase.path,
         '--slug',
         'acme-labs',
         '--prefix',

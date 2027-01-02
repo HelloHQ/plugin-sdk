@@ -899,7 +899,9 @@ void main() {
           'oidc_subject': '583231',
         });
         expect('$out', contains('account id 583231'));
-        expect('$err', isEmpty);
+        expect(const LineSplitter().convert('$err'), [
+          contains('not encrypted'),
+        ]);
       });
 
       test('a leading @ is accepted', () async {
@@ -930,7 +932,9 @@ void main() {
         env.ghUsers['Octocat'] = '583231';
         env.ghLogin = 'octocat';
         expect(await enroll(githubUser: 'Octocat'), 0, reason: '$err');
-        expect('$err', isEmpty);
+        expect(const LineSplitter().convert('$err'), [
+          contains('not encrypted'),
+        ]);
       });
 
       test('warns when gh cannot say who it is logged in as', () async {

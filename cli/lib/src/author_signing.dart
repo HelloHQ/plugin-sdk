@@ -10,9 +10,12 @@
 //
 // Both algorithms go through the `openssl` CLI (Ed25519 needs OpenSSL 3.0,
 // ML-DSA-65 needs OpenSSL 3.5), so the CLI adds no crypto dependency. The
-// private key is only ever a *path* handed to openssl: it is never read into a
-// Dart string, and nothing here prints it. Messages and signatures pass
-// through a fresh private temp directory that is deleted afterwards.
+// private key is only ever a *path* handed to openssl: its contents never
+// enter this process, and nothing here prints it. An encrypted key's
+// passphrase goes to openssl on stdin, never as an argument or in the
+// environment. Messages and signatures pass through a fresh private temp
+// directory that is deleted afterwards.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -244,6 +247,57 @@ class SignerException implements Exception {
 typedef OpenSslRunner =
     Future<ProcessResult> Function(String executable, List<String> arguments);
 
+/// Runs one external command with [stdin] as its whole standard input.
+typedef OpenSslStdinRunner =
+    Future<ProcessResult> Function(
+      String executable,
+      List<String> arguments,
+      String stdin,
+    );
+
+/// The real [OpenSslStdinRunner]. Throws a [TimeoutException], with the command
+/// killed, when it outlives [timeout].
+Future<ProcessResult> runWithStdin(
+  String executable,
+  List<String> arguments,
+  String stdin, {
+  Duration? timeout,
+}) async {
+  final process = await Process.start(executable, arguments);
+  final out = process.stdout.transform(systemEncoding.decoder).join();
+  final err = process.stderr.transform(systemEncoding.decoder).join();
+  try {
+    process.stdin.add(utf8.encode(stdin));
+    await process.stdin.close();
+  } on IOException {
+    // The command ended without reading it; its exit code says why.
+  }
+  var exit = process.exitCode;
+  if (timeout != null) {
+    exit = exit.timeout(
+      timeout,
+      onTimeout: () {
+        process.kill();
+        throw TimeoutException('$executable did not finish', timeout);
+      },
+    );
+  }
+  return ProcessResult(process.pid, await exit, await out, await err);
+}
+
+const String _encryptedPem = '-----BEGIN ENCRYPTED PRIVATE KEY-----';
+
+/// Whether the PEM private key at [path] is encrypted. Looks for the header
+/// only.
+bool isEncryptedKeyFile(String path) {
+  final file = File(path).openSync();
+  try {
+    return latin1.decode(file.readSync(4096)).contains(_encryptedPem);
+  } finally {
+    file.closeSync();
+  }
+}
+
 /// Where the OpenSSL binary comes from: `--openssl <path>`, else
 /// `$HQPLUGIN_OPENSSL`, else `openssl` on PATH.
 String resolveOpenSslExecutable(String? flag, Map<String, String> env) {
@@ -273,17 +327,44 @@ String sanitizeOpenSslText(String raw) {
 
 /// The few `openssl` invocations author signing needs.
 class OpenSslTool {
-  OpenSslTool({required this.run, this.executable = 'openssl'});
+  OpenSslTool({
+    required this.run,
+    this.runStdin = runWithStdin,
+    this.executable = 'openssl',
+  });
 
   final OpenSslRunner run;
+  final OpenSslStdinRunner runStdin;
   final String executable;
+
+  /// Opens the encrypted private keys this tool is given.
+  String? keyPassphrase;
 
   /// The first line of `openssl version`, once [preflight] has run.
   String? version;
 
-  Future<ProcessResult> _exec(List<String> args) async {
+  /// [_exec] on the private key at [keyPath], [args] being the arguments
+  /// before and after the place `-passin` goes.
+  Future<ProcessResult> _execWithKey(
+    String keyPath,
+    List<String> before,
+    List<String> after,
+  ) {
+    if (!File(keyPath).existsSync() || !isEncryptedKeyFile(keyPath)) {
+      return _exec([...before, ...after]);
+    }
+    final passphrase = keyPassphrase;
+    if (passphrase == null) {
+      throw SignerException(66, '$keyPath is encrypted and was not unlocked.');
+    }
+    return _exec([...before, '-passin', 'stdin', ...after], '$passphrase\n');
+  }
+
+  Future<ProcessResult> _exec(List<String> args, [String? stdin]) async {
     try {
-      return await run(executable, args);
+      return stdin == null
+          ? await run(executable, args)
+          : await runStdin(executable, args, stdin);
     } on ProcessException catch (ex) {
       throw SignerException(
         69,
@@ -359,21 +440,102 @@ class OpenSslTool {
     }
   }
 
+  /// A new [alg] key at [outPath], encrypted with [passphrase]. The key is
+  /// never on disk unencrypted: genpkey cannot use scrypt, so it writes a
+  /// temporary file under a random one-time passphrase, which is then
+  /// re-encrypted.
+  Future<void> generateEncryptedKey(
+    HybridAlgorithm alg,
+    String outPath,
+    String passphrase,
+  ) {
+    return _withTemp((dir) async {
+      final once = newKeySecret();
+      final tmp = p.join(dir.path, 'key.pem');
+      final r = await _exec([
+        'genpkey',
+        '-algorithm',
+        alg.opensslName,
+        '-aes-256-cbc',
+        '-pass',
+        'stdin',
+        '-out',
+        tmp,
+      ], '$once\n');
+      if (r.exitCode != 0) {
+        throw SignerException(
+          69,
+          'openssl could not generate an ${alg.sigAlg} key: '
+          '${sanitizeOpenSslText('${r.stderr}${r.stdout}')}',
+        );
+      }
+      await encryptKey(
+        tmp,
+        outPath,
+        fromPassphrase: once,
+        passphrase: passphrase,
+      );
+    });
+  }
+
+  /// Writes the private key at [keyPath] to [outPath] encrypted with
+  /// [passphrase]: PKCS#8, AES-256, scrypt with N=2^14, r=8, p=5 (an OWASP
+  /// setting; a larger N exceeds the memory openssl allows when reading).
+  /// [fromPassphrase] opens [keyPath] when that is encrypted itself.
+  Future<void> encryptKey(
+    String keyPath,
+    String outPath, {
+    required String passphrase,
+    String? fromPassphrase,
+  }) async {
+    final encrypted = isEncryptedKeyFile(keyPath);
+    if (encrypted && fromPassphrase == null) {
+      throw SignerException(66, '$keyPath is encrypted and was not unlocked.');
+    }
+    final r = await _exec([
+      'pkcs8',
+      '-topk8',
+      '-in',
+      keyPath,
+      if (encrypted) ...['-passin', 'stdin'],
+      '-passout',
+      'stdin',
+      '-v2',
+      'aes-256-cbc',
+      '-scrypt',
+      '-scrypt_N',
+      '16384',
+      '-scrypt_r',
+      '8',
+      '-scrypt_p',
+      '5',
+      '-out',
+      outPath,
+    ], '${encrypted ? '$fromPassphrase\n' : ''}$passphrase\n');
+    if (r.exitCode != 0 ||
+        !File(outPath).existsSync() ||
+        !isEncryptedKeyFile(outPath)) {
+      throw SignerException(
+        65,
+        'openssl could not encrypt $keyPath: '
+        '${sanitizeOpenSslText('${r.stderr}${r.stdout}')}',
+      );
+    }
+  }
+
   /// The raw public key of the private key at [keyPath], read from the SPKI DER
   /// openssl derives. Fails (65) when the file is not a key of [alg].
   Future<Uint8List> rawPublicKey(HybridAlgorithm alg, String keyPath) {
     return _withTemp((dir) async {
       final der = p.join(dir.path, 'pub.der');
-      final r = await _exec([
-        'pkey',
-        '-in',
+      final r = await _execWithKey(
         keyPath,
-        '-pubout',
-        '-outform',
-        'DER',
-        '-out',
-        der,
-      ]);
+        ['pkey', '-in', keyPath],
+        ['-pubout', '-outform', 'DER', '-out', der],
+      );
+      if ('${r.stderr}'.contains('bad decrypt')) {
+        throw SignerException(65, 'wrong passphrase for $keyPath.');
+      }
       if (r.exitCode != 0 || !File(der).existsSync()) {
         throw SignerException(
           65,
@@ -411,17 +573,11 @@ class OpenSslTool {
     return _withTemp((dir) async {
       final msg = File(p.join(dir.path, 'msg'))..writeAsBytesSync(message);
       final sig = p.join(dir.path, 'sig');
-      final r = await _exec([
-        'pkeyutl',
-        '-sign',
-        '-inkey',
+      final r = await _execWithKey(
         keyPath,
-        '-rawin',
-        '-in',
-        msg.path,
-        '-out',
-        sig,
-      ]);
+        ['pkeyutl', '-sign', '-inkey', keyPath],
+        ['-rawin', '-in', msg.path, '-out', sig],
+      );
       if (r.exitCode != 0 || !File(sig).existsSync()) {
         throw SignerException(
           65,
@@ -451,7 +607,11 @@ class OpenSslTool {
   ) {
     return _withTemp((dir) async {
       final pub = p.join(dir.path, 'pub.pem');
-      final d = await _exec(['pkey', '-in', keyPath, '-pubout', '-out', pub]);
+      final d = await _execWithKey(
+        keyPath,
+        ['pkey', '-in', keyPath],
+        ['-pubout', '-out', pub],
+      );
       if (d.exitCode != 0) {
         throw SignerException(
           65,
@@ -546,6 +706,17 @@ class OpenSslTool {
   }
 }
 
+/// 256 random bits, as text that is safe on one line.
+String newKeySecret() {
+  final random = math.Random.secure();
+  return base64Url
+      .encode([for (var i = 0; i < 32; i++) random.nextInt(256)])
+      .replaceAll('=', '');
+}
+
+/// Gives the passphrase of the encrypted keys in a key directory.
+typedef KeyUnlocker = Future<String> Function(String keyDir);
+
 /// A [HybridSigner] over two PEM private keys, using the `openssl` CLI.
 class OpenSslHybridSigner implements HybridSigner {
   OpenSslHybridSigner._(
@@ -566,11 +737,13 @@ class OpenSslHybridSigner implements HybridSigner {
   /// Opens the keys in [keyDir] (`ed25519.pem`, `ml-dsa-65.pem`): checks
   /// OpenSSL, that each file is a key of the right algorithm, and that each
   /// signs and verifies a probe message, so a bad setup fails before anything
-  /// irreversible happens.
+  /// irreversible happens. [unlock] is asked for the passphrase only when a
+  /// key is encrypted.
   static Future<OpenSslHybridSigner> open(
     OpenSslTool tool,
-    String keyDir,
-  ) async {
+    String keyDir, {
+    KeyUnlocker? unlock,
+  }) async {
     if (!Directory(keyDir).existsSync()) {
       throw SignerException(
         66,
@@ -590,6 +763,9 @@ class OpenSslHybridSigner implements HybridSigner {
       }
     }
     await tool.preflight();
+    if (unlock != null && (isEncryptedKeyFile(ed) || isEncryptedKeyFile(ml))) {
+      tool.keyPassphrase = await unlock(keyDir);
+    }
     final keys = {
       HybridAlgorithm.ed25519: await tool.rawPublicKey(
         HybridAlgorithm.ed25519,

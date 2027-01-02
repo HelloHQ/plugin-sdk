@@ -29,6 +29,8 @@ import 'package:path/path.dart' as p;
 
 import 'author_enrollment.dart';
 import 'author_signing.dart';
+import 'key_protection.dart';
+import 'keys_cmd.dart' show warnIfUnprotected;
 
 /// The registry the enrollment PR goes to.
 const String kEnrollRegistryRepo = 'HelloHQ/plugin-registry';
@@ -60,6 +62,8 @@ Future<int> runKeysEnroll({
   String? outPath,
   String? opensslPath,
   String? registryDir,
+  String? passphraseFile,
+  KeySecrets? secrets,
   Map<String, String>? environment,
   String? currentDirectory,
   StringSink? out_,
@@ -145,7 +149,15 @@ Future<int> runKeysEnroll({
       run: runner,
       executable: resolveOpenSslExecutable(opensslPath, env),
     );
-    final signer = await OpenSslHybridSigner.open(tool, abs(keyDirValue!));
+    final signer = await OpenSslHybridSigner.open(
+      tool,
+      abs(keyDirValue!),
+      unlock:
+          (secrets ??
+                  KeySecrets(environment: env, passphraseFile: passphraseFile))
+              .unlock,
+    );
+    warnIfUnprotected(abs(keyDirValue), e, 'keys enroll');
     final enrollment = AuthorEnrollment(
       slug: theSlug,
       oidcIssuer: issuer,

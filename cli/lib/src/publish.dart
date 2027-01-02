@@ -36,6 +36,8 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 
 import 'author_signing.dart';
+import 'key_protection.dart';
+import 'keys_cmd.dart' show warnIfUnprotected;
 import 'publish_fetch.dart';
 import 'publish_icon.dart';
 import 'publish_manifest.dart';
@@ -120,6 +122,8 @@ Future<int> runPublish({
   bool dryRun = false,
   bool firstParty = false,
   String? signKeyDir,
+  String? passphraseFile,
+  KeySecrets? keySecrets,
   String? opensslPath,
   Map<String, String>? environment,
   StringSink? out_,
@@ -145,6 +149,8 @@ Future<int> runPublish({
     dryRun: dryRun,
     firstParty: firstParty,
     signKeyDirFlag: signKeyDir,
+    passphraseFile: passphraseFile,
+    keySecrets: keySecrets,
     opensslPath: opensslPath,
     environment: environment ?? Platform.environment,
     o: out_ ?? stdout,
@@ -227,6 +233,8 @@ class _Publisher {
     required this.dryRun,
     required this.firstParty,
     required this.signKeyDirFlag,
+    required this.passphraseFile,
+    required this.keySecrets,
     required this.opensslPath,
     required this.environment,
     required this.o,
@@ -251,6 +259,8 @@ class _Publisher {
   final bool dryRun;
   final bool firstParty;
   final String? signKeyDirFlag;
+  final String? passphraseFile;
+  final KeySecrets? keySecrets;
   final String? opensslPath;
   final Map<String, String> environment;
   final StringSink o;
@@ -799,7 +809,17 @@ class _Publisher {
       run: run,
       executable: resolveOpenSslExecutable(opensslPath, environment),
     );
-    _signer = await _signing(() => OpenSslHybridSigner.open(tool, signKeyDir!));
+    final secrets =
+        keySecrets ??
+        KeySecrets(environment: environment, passphraseFile: passphraseFile);
+    _signer = await _signing(
+      () => OpenSslHybridSigner.open(
+        tool,
+        signKeyDir!,
+        unlock: secrets.unlock,
+      ),
+    );
+    warnIfUnprotected(signKeyDir!, e, 'publish');
     o.writeln(
       'publish: author signing with the keys in $signKeyDir '
       '(${tool.version})',
