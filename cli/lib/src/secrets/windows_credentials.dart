@@ -43,6 +43,8 @@ class WindowsCredentialStore implements SecretStore {
   static String _target(String id) => '$kSecretService/$id';
 
   static final DynamicLibrary _advapi = DynamicLibrary.open('advapi32.dll');
+
+  /// Take this before the call it is for: looking it up resets the error.
   static final int Function() _lastError = DynamicLibrary.open('kernel32.dll')
       .lookupFunction<Uint32 Function(), int Function()>(
         'GetLastError',
@@ -76,6 +78,7 @@ class WindowsCredentialStore implements SecretStore {
 
   @override
   Future<void> write(String id, String secret) async => using((arena) {
+    final lastError = _lastError;
     final blob = utf8.encode(secret);
     final bytes = arena<Uint8>(blob.length)
       ..asTypedList(blob.length).setAll(0, blob);
@@ -94,15 +97,16 @@ class WindowsCredentialStore implements SecretStore {
       ..attributes = nullptr
       ..targetAlias = nullptr
       ..userName = id.toNativeUtf16(allocator: arena);
-    if (_write(credential, 0) == 0) throw _failure('save to', _lastError());
+    if (_write(credential, 0) == 0) throw _failure('save to', lastError());
   });
 
   @override
   Future<String?> read(String id) async => using((arena) {
+    final lastError = _lastError;
     final out = arena<Pointer<CredentialW>>();
     final target = _target(id).toNativeUtf16(allocator: arena);
     if (_read(target, _credTypeGeneric, 0, out) == 0) {
-      final error = _lastError();
+      final error = lastError();
       if (error == _errorNotFound) return null;
       throw _failure('read from', error);
     }
@@ -118,9 +122,10 @@ class WindowsCredentialStore implements SecretStore {
 
   @override
   Future<void> delete(String id) async => using((arena) {
+    final lastError = _lastError;
     final target = _target(id).toNativeUtf16(allocator: arena);
     if (_delete(target, _credTypeGeneric, 0) == 0) {
-      final error = _lastError();
+      final error = lastError();
       if (error != _errorNotFound) throw _failure('delete from', error);
     }
   });

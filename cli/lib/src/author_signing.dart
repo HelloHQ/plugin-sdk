@@ -10,7 +10,8 @@
 //
 // Both algorithms go through the `openssl` CLI (Ed25519 needs OpenSSL 3.0,
 // ML-DSA-65 needs OpenSSL 3.5), so the CLI adds no crypto dependency. The
-// private key is only ever a *path* handed to openssl: its contents never
+// private key is only ever a *path* handed to openssl (this process looks at
+// the PEM header line to see whether the file is encrypted): the key never
 // enter this process, and nothing here prints it. An encrypted key's
 // passphrase goes to openssl on stdin, never as an argument or in the
 // environment. Messages and signatures pass through a fresh private temp
@@ -272,9 +273,10 @@ Future<ProcessResult> runWithStdin(
   } on IOException {
     // The command ended without reading it; its exit code says why.
   }
-  var exit = process.exitCode;
+  var done = (process.exitCode, out, err).wait;
   if (timeout != null) {
-    exit = exit.timeout(
+    // The output too: a child of the command can keep it open.
+    done = done.timeout(
       timeout,
       onTimeout: () {
         process.kill();
@@ -282,19 +284,39 @@ Future<ProcessResult> runWithStdin(
       },
     );
   }
-  return ProcessResult(process.pid, await exit, await out, await err);
+  final (exit, stdoutText, stderrText) = await done;
+  return ProcessResult(process.pid, exit, stdoutText, stderrText);
 }
 
 const String _encryptedPem = '-----BEGIN ENCRYPTED PRIVATE KEY-----';
 
-/// Whether the PEM private key at [path] is encrypted. Looks for the header
-/// only.
+/// Whether the PEM private key at [path] is encrypted. Reads up to the first
+/// PEM header and no further, so never the key itself.
 bool isEncryptedKeyFile(String path) {
-  final file = File(path).openSync();
   try {
-    return latin1.decode(file.readSync(4096)).contains(_encryptedPem);
-  } finally {
-    file.closeSync();
+    final file = File(path).openSync();
+    try {
+      final line = <int>[];
+      for (var n = 0; n < 65536; n++) {
+        final byte = file.readByteSync();
+        if (byte >= 0 && byte != 10) {
+          line.add(byte);
+          continue;
+        }
+        final text = latin1.decode(line).trim();
+        if (text.startsWith('-----BEGIN ')) return text == _encryptedPem;
+        if (byte < 0) break;
+        line.clear();
+      }
+      return false;
+    } finally {
+      file.closeSync();
+    }
+  } on FileSystemException catch (ex) {
+    throw SignerException(
+      66,
+      'could not read $path: ${ex.osError?.message ?? ex.message}',
+    );
   }
 }
 

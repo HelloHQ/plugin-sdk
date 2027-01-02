@@ -390,7 +390,7 @@ KeySecrets testSecrets({
     environment: const {},
     passphraseFile: passphraseFile,
     store: store ?? MemorySecretStore(),
-    prompt: (_) => answers.isEmpty ? null : answers.removeAt(0),
+    prompt: (_) async => answers.isEmpty ? null : answers.removeAt(0),
   );
 }
 

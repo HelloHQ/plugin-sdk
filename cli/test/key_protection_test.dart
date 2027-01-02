@@ -140,6 +140,7 @@ void main() {
         (['short', 'short'], 'shorter than'),
         ([_pass, '$_pass!'], 'differ'),
         (['pässphrase long enough', 'pässphrase long enough'], 'ASCII'),
+        ([' ' * 12, ' ' * 12], 'shorter than'),
         (['x' * 513, 'x' * 513], 'longer than'),
       ]) {
         err.clear();
@@ -171,6 +172,55 @@ void main() {
       expect(store.entries, isEmpty);
       expect(await publicKeys(dir, typed: [_pass]), hasLength(2));
     });
+  });
+
+  test('a run that loses a race leaves the winner alone', () async {
+    final dir = p.join(work.path, 'k');
+    // The winner finishes while the loser waits at its prompt.
+    final loser = KeysContext(
+      runner: fake.call,
+      stdinRunner: fake.callWithStdin,
+      environment: const {},
+      secrets: KeySecrets(
+        environment: const {},
+        store: store,
+        prompt: (_) async {
+          if (!Directory(dir).existsSync()) {
+            expect(await runKeysGenerate(context(), outDir: dir), 0);
+          }
+          return _pass;
+        },
+      ),
+      out_: out,
+      err_: err,
+    );
+    expect(
+      await runKeysGenerate(
+        loser,
+        outDir: dir,
+        protection: KeyProtectionKind.passphrase,
+      ),
+      65,
+    );
+    expect('$err', contains('another hqplugin is writing'));
+    expect(await publicKeys(dir), hasLength(2));
+  });
+
+  test('only the PEM header decides whether a file is encrypted', () {
+    expect(
+      isEncryptedKeyFile(
+        file(
+          'late.pem',
+          '${'note\n' * 2000}-----BEGIN ENCRYPTED PRIVATE KEY-----\r\nx\n',
+        ),
+      ),
+      isTrue,
+    );
+    expect(isEncryptedKeyFile(file('no.pem', 'not a key')), isFalse);
+    expect(
+      () => isEncryptedKeyFile(p.join(work.path, 'absent')),
+      throwsA(isA<SignerException>().having((e) => e.code, 'code', 66)),
+    );
   });
 
   group('opening keys', () {
@@ -237,7 +287,11 @@ void main() {
       expect(encrypted(dir), isTrue);
       expect(await publicKeys(dir), before);
       expect(store.entries, hasLength(1));
-      expect(Directory(dir).listSync(), hasLength(3), reason: 'no leftovers');
+      expect(Directory(dir).listSync().map((e) => p.basename(e.path)).toSet(), {
+        ..._pems,
+        kKeyProtectionFile,
+        kKeyLockFile,
+      });
       expectNotShown([store.entries.values.single, kFakeSecretMarker]);
       if (!Platform.isWindows) {
         for (final f in _pems) {
@@ -259,6 +313,49 @@ void main() {
       expect(await runKeysProtect(context(), keysDir: dir), 0, reason: '$err');
       expect(encrypted(dir), isTrue);
       expect(await publicKeys(dir), before);
+    });
+
+    test('a damaged protection file does not stop a first run', () async {
+      final dir = FakeOpenSsl.keyDir().path;
+      File(p.join(dir, kKeyProtectionFile)).createSync();
+      expect(await runKeysProtect(context(), keysDir: dir), 0, reason: '$err');
+      expect(await publicKeys(dir), hasLength(2));
+    });
+
+    test('a second run at the same time is refused', () async {
+      final dir = FakeOpenSsl.keyDir().path;
+      // The lock is between processes, so the second run must be one.
+      final lock = File(
+        p.join(dir, kKeyLockFile),
+      ).openSync(mode: FileMode.append)..lockSync();
+      addTearDown(lock.closeSync);
+      final r = await Process.run(Platform.resolvedExecutable, [
+        'run',
+        'bin/hqplugin.dart',
+        'keys',
+        'protect',
+        '--keys',
+        dir,
+        '--new-passphrase-file',
+        file('pass', _pass),
+      ]);
+      expect(r.exitCode, 65, reason: '${r.stderr}');
+      expect('${r.stderr}', contains('is working on'));
+      expect(encrypted(dir), isFalse);
+    });
+
+    test('asking for another protection is an error, not ignored', () async {
+      final dir = FakeOpenSsl.keyDir().path;
+      await runKeysProtect(context(), keysDir: dir);
+      expect(
+        await runKeysProtect(
+          context(),
+          keysDir: dir,
+          protection: KeyProtectionKind.passphrase,
+        ),
+        65,
+      );
+      expect('$err', contains('keys export --protection passphrase'));
     });
 
     test('finishes a half-encrypted directory with the same secret', () async {

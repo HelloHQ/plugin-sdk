@@ -9,6 +9,7 @@
 //
 // Keys made by hqplugin 0.1 are unencrypted. They still sign, with a warning,
 // until `hqplugin keys protect` encrypts them.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -68,31 +69,64 @@ class KeyProtection {
     );
   }
 
+  /// Writes the file whole, over any earlier one.
   void write(String keyDir) {
-    File(_path(keyDir))
-      ..createSync(exclusive: true)
-      ..writeAsStringSync(
-        '${const JsonEncoder.withIndent('  ').convert({'version': 1, 'protection': kind.name, if (id != null) 'keychain_entry': id})}\n',
-        flush: true,
-      );
+    final json = const JsonEncoder.withIndent('  ').convert({
+      'version': 1,
+      'protection': kind.name,
+      if (id != null) 'keychain_entry': id,
+    });
+    File('${_path(keyDir)}.new')
+      ..writeAsStringSync('$json\n', flush: true)
+      ..renameSync(_path(keyDir));
   }
 }
 
 /// Asks a person for a passphrase without showing it. Null: nobody to ask.
-typedef PassphrasePrompt = String? Function(String question);
+typedef PassphrasePrompt = Future<String?> Function(String question);
 
-String? promptOnTerminal(String question) {
-  if (!stdin.hasTerminal || !stderr.hasTerminal) return null;
-  stderr.write(question);
+/// Standard input by line, kept because it can be listened to only once.
+StreamIterator<String>? _typed;
+
+Future<String?> promptOnTerminal(String question) async {
+  // Not stderr.hasTerminal: that is false for a terminal of unknown size.
+  if (!stdin.hasTerminal || stdioType(stderr) != StdioType.terminal) {
+    return null;
+  }
   final echo = stdin.echoMode;
-  try {
-    stdin.echoMode = false;
-    return stdin.readLineSync();
-  } finally {
+  void restore() {
     stdin.echoMode = echo;
     stderr.writeln();
   }
+
+  // Ctrl-C must not leave the terminal without echo.
+  final signals = [
+    for (final (signal, code) in [
+      (ProcessSignal.sigint, 130),
+      if (!Platform.isWindows) (ProcessSignal.sigterm, 143),
+    ])
+      signal.watch().listen((_) {
+        restore();
+        exit(code);
+      }),
+  ];
+  try {
+    stdin.echoMode = false;
+    stderr.write(question);
+    final typed = _typed ??= StreamIterator(
+      stdin.transform(systemEncoding.decoder).transform(const LineSplitter()),
+    );
+    return await typed.moveNext() ? typed.current : null;
+  } finally {
+    restore();
+    for (final s in signals) {
+      await s.cancel();
+    }
+  }
 }
+
+/// Lets go of standard input, which otherwise keeps the program running.
+Future<void> endPrompts() async => _typed?.cancel();
 
 /// Where passphrases and keychain secrets come from in one run.
 class KeySecrets {
@@ -118,7 +152,7 @@ class KeySecrets {
     if (protection?.kind != KeyProtectionKind.keychain) {
       final passphrase =
           _fromFile(passphraseFile) ??
-          prompt('Passphrase for the keys in $keyDir: ');
+          await prompt('Passphrase for the keys in $keyDir: ');
       if (passphrase == null || passphrase.isEmpty) {
         throw SignerException(
           66,
@@ -137,9 +171,10 @@ class KeySecrets {
     if (secret == null) {
       throw SignerException(
         66,
-        '${store.name} has no entry for the keys in $keyDir, so they cannot '
-        'be opened here. Key files copied from another computer or account '
-        'need the backup made by `hqplugin keys export`.',
+        '${store.name} gave no entry for the keys in $keyDir, so they cannot '
+        'be opened. If it is locked, unlock it and try again. Key files copied '
+        'from another computer or account need the backup made by `hqplugin '
+        'keys export`.',
       );
     }
     return secret;
@@ -181,7 +216,7 @@ class KeySecrets {
     }
     return NewProtection(
       const KeyProtection.passphrase(),
-      _newPassphrase(newPassphraseFile),
+      await _newPassphrase(newPassphraseFile),
       null,
     );
   }
@@ -194,7 +229,7 @@ class KeySecrets {
     }
   }
 
-  String _newPassphrase(String? file) {
+  Future<String> _newPassphrase(String? file) async {
     final fromFile = _fromFile(file);
     if (fromFile != null) {
       final problem = passphraseProblem(fromFile);
@@ -203,7 +238,7 @@ class KeySecrets {
       }
       return fromFile;
     }
-    final first = prompt(
+    final first = await prompt(
       'New passphrase for the keys (at least $kMinPassphraseLength characters): ',
     );
     if (first == null) {
@@ -218,7 +253,7 @@ class KeySecrets {
     if (problem != null) {
       throw SignerException(65, 'the passphrase $problem.');
     }
-    if (prompt('Same passphrase again: ') != first) {
+    if (await prompt('Same passphrase again: ') != first) {
       throw const SignerException(65, 'the two passphrases differ.');
     }
     return first;
@@ -246,7 +281,7 @@ String? passphraseProblem(String passphrase) {
   if (!RegExp(r'^[\x20-\x7e]*$').hasMatch(passphrase)) {
     return 'may only use printable ASCII characters';
   }
-  if (passphrase.length < kMinPassphraseLength) {
+  if (passphrase.trim().length < kMinPassphraseLength) {
     return 'is shorter than $kMinPassphraseLength characters';
   }
   if (passphrase.length > _maxPassphraseLength) {

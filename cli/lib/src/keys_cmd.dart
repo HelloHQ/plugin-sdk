@@ -3,8 +3,8 @@
 // A key directory holds `ed25519.pem` and `ml-dsa-65.pem` (private, encrypted;
 // see key_protection.dart), `key-protection.json` and `public-keys.json`, the
 // two raw public keys the registry enrollment (authors/<slug>.json
-// `public_keys`) wants. openssl writes and reads the private keys; their
-// contents never enter this process.
+// `public_keys`) wants. openssl writes and reads the private keys; they
+// never enter this process.
 import 'dart:convert';
 import 'dart:io';
 
@@ -12,6 +12,9 @@ import 'package:hqplugin/src/author_signing.dart';
 import 'package:hqplugin/src/key_protection.dart';
 import 'package:hqplugin/src/private_files.dart';
 import 'package:path/path.dart' as p;
+
+/// Held by `keys protect` while it works on a directory.
+const String kKeyLockFile = '.hqplugin-lock';
 
 const _keyFiles = [
   (HybridAlgorithm.ed25519, kEd25519KeyFile),
@@ -191,10 +194,53 @@ Future<int> runKeysProtect(
         );
     }
   }
+  // Two runs at once would encrypt with two secrets. The system drops this
+  // lock when a run ends in any way, so the file can stay.
+  final lock = File(p.join(dir, kKeyLockFile)).openSync(mode: FileMode.append);
+  try {
+    try {
+      lock.lockSync();
+    } on FileSystemException {
+      throw SignerException(
+        65,
+        'another `hqplugin keys protect` is working on $dir.',
+      );
+    }
+    return await _protect(
+      context,
+      dir,
+      paths,
+      protection ??
+          (newPassphraseFile == null ? null : KeyProtectionKind.passphrase),
+      newPassphraseFile,
+    );
+  } finally {
+    lock.closeSync();
+  }
+});
+
+Future<int> _protect(
+  KeysContext context,
+  String dir,
+  List<String> paths,
+  KeyProtectionKind? protection,
+  String? newPassphraseFile,
+) async {
   final plain = [
     for (final path in paths)
       if (!isEncryptedKeyFile(path)) path,
   ];
+  if (plain.length < paths.length && protection != null) {
+    final now = KeyProtection.read(dir)?.kind ?? KeyProtectionKind.passphrase;
+    if (now != protection) {
+      throw SignerException(
+        65,
+        'the keys in $dir are already encrypted and open with a ${now.name}. '
+        'To change that, copy them to a new directory with `hqplugin keys '
+        'export --protection ${protection.name}`.',
+      );
+    }
+  }
   if (plain.isEmpty) {
     context.out.writeln('keys: the keys in $dir are already encrypted.');
     return 0;
@@ -209,9 +255,10 @@ Future<int> runKeysProtect(
 
   // One key already encrypted: an earlier run stopped half way, or the author
   // encrypted it with openssl. The other gets the same secret.
-  var chosen = KeyProtection.read(dir);
+  final KeyProtection chosen;
   final String secret;
   if (plain.length < paths.length) {
+    chosen = KeyProtection.read(dir) ?? const KeyProtection.passphrase();
     secret = await context.secrets.unlock(dir);
   } else {
     final made = await context.secrets.create(
@@ -220,8 +267,7 @@ Future<int> runKeysProtect(
       notes: context.err,
     );
     try {
-      // Left by a run that stopped before it encrypted anything.
-      if (chosen != null) File(p.join(dir, kKeyProtectionFile)).deleteSync();
+      // Replaces one left by a run that stopped before it encrypted anything.
       made.protection.write(dir);
     } catch (_) {
       await made.undo();
@@ -244,7 +290,7 @@ Future<int> runKeysProtect(
     try {
       final copy = p.join(work.path, name);
       await tool.encryptKey(path, copy, passphrase: secret);
-      await restrictToUser(copy);
+      await _restrict(context, copy);
       if (!_same(
         await tool.rawPublicKey(alg, copy),
         await tool.rawPublicKey(alg, path),
@@ -255,6 +301,7 @@ Future<int> runKeysProtect(
           'replaced.',
         );
       }
+      flushToDisk(copy);
       File(copy).renameSync(path);
     } finally {
       work.deleteSync(recursive: true);
@@ -262,7 +309,6 @@ Future<int> runKeysProtect(
   }
   await OpenSslHybridSigner.open(tool, dir);
 
-  chosen ??= const KeyProtection.passphrase();
   context.out
     ..writeln('keys: the private keys in $dir are now encrypted.')
     ..writeln('  ${_opensWith(context, chosen)}')
@@ -274,7 +320,7 @@ Future<int> runKeysProtect(
       'registry to revoke your enrollment and enroll new keys.',
     );
   return 0;
-});
+}
 
 /// Warns on [err] when a private key in [keyDir] is not encrypted.
 void warnIfUnprotected(String keyDir, StringSink err, String command) {
@@ -302,6 +348,26 @@ Future<int> _run(
   } on SignerException catch (ex) {
     context.err.writeln('$command: ${ex.message}');
     return ex.code;
+  } on FileSystemException catch (ex) {
+    context.err.writeln(
+      '$command: ${ex.message}: ${ex.path} '
+      '(${ex.osError?.message ?? 'unknown error'})',
+    );
+    return 70;
+  }
+}
+
+/// [restrictToUser], except that a disk without access lists (a FAT USB stick)
+/// is only worth a warning: every private key written here is encrypted.
+Future<void> _restrict(
+  KeysContext context,
+  String path, {
+  bool directory = false,
+}) async {
+  try {
+    await restrictToUser(path, directory: directory);
+  } on SignerException catch (ex) {
+    context.err.writeln('keys: warning: ${ex.message}');
   }
 }
 
@@ -356,8 +422,16 @@ Future<({KeyProtection protection, String publicKeysJson})> _createKeyDir(
     Directory(dir).createSync(recursive: true);
     // Only a directory made here is locked down; an existing one is the
     // user's own.
-    if (created) await restrictToUser(dir, directory: true);
-    written.add(p.join(dir, kKeyProtectionFile));
+    if (created) await _restrict(context, dir, directory: true);
+    // Creating this file claims the directory: a second run fails here, and
+    // must not remove what the first one made.
+    final claim = File(p.join(dir, kKeyProtectionFile));
+    try {
+      claim.createSync(exclusive: true);
+    } on PathExistsException {
+      throw SignerException(65, 'another hqplugin is writing keys to $dir.');
+    }
+    written.add(claim.path);
     made.protection.write(dir);
     tool.keyPassphrase = made.secret;
     final publicKeys = <String, String>{};
@@ -365,7 +439,8 @@ Future<({KeyProtection protection, String publicKeysJson})> _createKeyDir(
       final path = p.join(dir, name);
       written.add(path);
       await writeKey(alg, path, made.secret);
-      await restrictToUser(path);
+      await _restrict(context, path);
+      flushToDisk(path);
       final public = await tool.rawPublicKey(alg, path);
       if (expected != null && !_same(public, expected[alg]!)) {
         throw SignerException(70, '$path came out as a different key.');

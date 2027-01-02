@@ -35,6 +35,16 @@ Future<void> restrictToUser(String path, {bool directory = false}) async {
   }
 }
 
+/// Makes sure the contents of [path] are on the disk, not only in a cache.
+void flushToDisk(String path) {
+  final file = File(path).openSync(mode: FileMode.append);
+  try {
+    file.flushSync();
+  } finally {
+    file.closeSync();
+  }
+}
+
 /// Full paths are used because Git Bash puts a different `whoami` on PATH.
 String windowsSystemDirectory(Map<String, String> environment) =>
     p.windows.join(environment['SystemRoot'] ?? r'C:\Windows', 'System32');

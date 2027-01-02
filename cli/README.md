@@ -345,7 +345,8 @@ openssl asks for the passphrase, so give it a passphrase copy from `keys
 export`.
 
 **Custody.** The private keys never leave your machine: they are only paths
-handed to `openssl`, and the CLI never reads, prints, logs or uploads them (the
+handed to `openssl`. The CLI looks only at a file's PEM header line, to see
+whether it is encrypted, and never reads, prints, logs or uploads the keys (the
 PR carries signatures and public keys only). Make a backup with `keys export`
 and keep it offline. Lost keys cannot be recovered; losing them means enrolling
 new ones. If a key leaks, ask the registry to revoke your enrollment

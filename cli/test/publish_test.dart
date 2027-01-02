@@ -3112,7 +3112,7 @@ This plugin declares Verified-only capabilities (`execution_mode: sidecar`, `ai:
         keySecrets: testSecrets(),
       );
       expect(locked.code, 66);
-      expect(locked.err, contains('has no entry for the keys'));
+      expect(locked.err, contains('gave no entry for the keys'));
     }, skip: skipUnlessPq(caps));
   });
 

@@ -5,7 +5,8 @@ import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 
-import 'package:hqplugin/src/author_signing.dart' show newKeySecret;
+import 'package:hqplugin/src/author_signing.dart'
+    show newKeySecret, runWithStdin;
 import 'package:hqplugin/src/secrets/linux_secret_service.dart';
 import 'package:hqplugin/src/secrets/macos_keychain.dart';
 import 'package:hqplugin/src/secrets/secret_store.dart';
@@ -82,6 +83,20 @@ void main() {
         ? null
         : 'set HQPLUGIN_TEST_SECRET_SERVICE=1 in a throwaway session',
   );
+
+  test('a program that leaves its output open still times out', () async {
+    final watch = Stopwatch()..start();
+    await expectLater(
+      runWithStdin(
+        'sh',
+        ['-c', 'sleep 5 & exit 0'],
+        '',
+        timeout: const Duration(milliseconds: 500),
+      ),
+      throwsA(isA<TimeoutException>()),
+    );
+    expect(watch.elapsed, lessThan(const Duration(seconds: 4)));
+  }, testOn: '!windows');
 
   group('secret-tool', () {
     LinuxSecretService service(
