@@ -2,9 +2,27 @@
 
 Build, test, and publish HelloHQ plugins.
 
-A `cli/vX.Y.Z` tag builds Linux, macOS, and Windows binaries and attaches them
-to a GitHub release. Until that tag exists, run it from this repo. It stays off
-pub.dev: `cli/pubspec.yaml` depends on the in-repo mock host (`publish_to: none`).
+## Install
+
+Download the archive for your platform from the
+[releases](https://github.com/HelloHQ/plugin-sdk/releases?q=cli%2F) (from 0.2.0
+on), check it, and put the folder somewhere permanent:
+
+```bash
+# hqplugin-macos-arm64, hqplugin-macos-x64, hqplugin-linux-x64 (.tar.gz)
+# or hqplugin-windows-x64 (.zip)
+gh release download cli/v0.2.0 --repo HelloHQ/plugin-sdk --pattern 'hqplugin-macos-arm64*'
+gh attestation verify hqplugin-macos-arm64.tar.gz --repo HelloHQ/plugin-sdk
+tar xzf hqplugin-macos-arm64.tar.gz -C ~/.local/share
+ln -s ~/.local/share/hqplugin-macos-arm64/hqplugin ~/.local/bin/hqplugin
+hqplugin --version
+```
+
+Keep the files together: `hqplugin test --wasm` loads the Wasmtime library that
+sits beside the executable. hqplugin is not on pub.dev, because it depends on
+the in-repo mock host.
+
+## Run from source
 
 ```bash
 dart pub get
@@ -37,8 +55,9 @@ the declarative tree the plugin returned (plus any emitted events).
 - `--input <json>` sets the run input (default `{"function":"main","args":{}}`).
 - Execution is fuel-bounded, so a runaway plugin traps rather than hanging.
 
-The runtime needs `libwasmtime`, provisioned by
-`scripts/fetch-wasmtime-libs.sh` (or point `$HQPLUGIN_WASMTIME_LIB` at a copy).
+The runtime needs `libwasmtime`. A released hqplugin ships it; from source,
+`scripts/fetch-wasmtime-libs.sh` provisions it (or point
+`$HQPLUGIN_WASMTIME_LIB` at a copy).
 Because the mock serves the exact `hq_read` protocol the real host does, a plugin
 that renders correctly here renders correctly in the app.
 
@@ -368,5 +387,3 @@ checkout; `HELLOHQ_REQUIRE_REGISTRY=1` fails instead of skipping) and
 
 `test/publish_network_test.dart` dry-runs against the real released
 hello-world; it runs only with `HQPLUGIN_NETWORK_TESTS=1`.
-
-> Distributed via pub.dev and Homebrew when complete.

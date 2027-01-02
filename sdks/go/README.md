@@ -7,7 +7,7 @@ This SDK has two paths:
 
 - **Component mode (recommended, Tier 2):** compile to a WebAssembly
   **component** with TinyGo. The ergonomic API lives in
-  [`hq`](./hq) and the guest entry point in [`component`](./component). This
+  [`hq`](https://github.com/HelloHQ/plugin-sdk/tree/main/sdks/go/hq) and the guest entry point in [`component`](https://github.com/HelloHQ/plugin-sdk/tree/main/sdks/go/component). This
   mirrors the Rust SDK.
 - **Legacy core-module mode:** the original `package hellohq` (`sdk.go`,
   `host_stub.go`, `host_wasm.go`, `ui.go`) with `Register` + a JSON dispatch
@@ -15,6 +15,13 @@ This SDK has two paths:
   untouched; component mode is additive.
 
 `ProtocolVersion` is `"0.1.0"` in both `package hellohq` and `package component`.
+
+## Install
+
+```bash
+go get github.com/HelloHQ/plugin-sdk/sdks/go@latest
+go mod tidy   # once your code imports it
+```
 
 ## Component-mode quickstart
 
@@ -102,7 +109,7 @@ like the JS SDK's `hellohq-plugin-component` world and the Rust SDK's
 from Go works via the `hellohq-plugin-inference` world (async `run`), built with
 the `bytecodealliance/wit-bindgen` Go backend (readable `StreamReader[string]`)
 + a wasi-on-idle Go runtime + the preview1 reactor adapter — see
-[`examples/component-quickstart-go/inference`](../../examples/component-quickstart-go/inference).
+[`examples/component-quickstart-go/inference`](https://github.com/HelloHQ/plugin-sdk/tree/main/examples/component-quickstart-go/inference).
 This has been verified end-to-end against a component-model-async host. Those
 toolchain pieces are currently unreleased (pinned git revs + a Go fork), so the
 sync path stays the default; when they ship, the streaming build collapses to

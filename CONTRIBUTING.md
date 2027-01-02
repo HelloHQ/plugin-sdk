@@ -8,7 +8,7 @@ This is a polyglot monorepo. Each SDK is independently versioned and published.
 | `sdks/rust` | Rust, `wasm32-wasip1` | crates.io: `hellohq-plugin-sdk` |
 | `sdks/js` | Node 20+, tsc | npm: `@hellohq/plugin-sdk` |
 | `sdks/go` | Go 1.27.3+, `wasip1` | Go module |
-| `cli` | Dart 3.4+ | pub.dev + Homebrew |
+| `cli` | Dart 3.8+ | GitHub Releases |
 | `mock-host` | Dart 3.4+ | (internal, used by `cli`) |
 
 ## Ground rules
@@ -29,6 +29,10 @@ This is a polyglot monorepo. Each SDK is independently versioned and published.
 
 Conventional commits (`feat(python): ...`, `fix(rust): ...`). One SDK per PR
 where practical.
+
+## Releasing an SDK or the CLI
+
+See [RELEASING.md](RELEASING.md).
 
 ## Releasing an example plugin
 

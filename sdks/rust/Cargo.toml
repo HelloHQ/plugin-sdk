@@ -5,6 +5,11 @@ edition = "2021"
 description = "SDK for building Tier 2 HelloHQ plugins (WebAssembly Component Model, hellohq:plugin@0.1.0) in Rust."
 license = "Apache-2.0"
 repository = "https://github.com/HelloHQ/plugin-sdk"
+homepage = "https://developer.hellohq.com"
+documentation = "https://docs.rs/hellohq-plugin-sdk"
+readme = "README.md"
+# What the crate ships: the source, the WIT the macros read, and the licence.
+include = ["/src/**/*.rs", "/wit/*", "/README.md", "/LICENSE"]
 keywords = ["hellohq", "plugin", "wasm", "component-model", "wasi"]
 categories = ["wasm"]
 

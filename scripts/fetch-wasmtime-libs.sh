@@ -65,7 +65,11 @@ fetch() {
     if command -v unzip >/dev/null 2>&1; then
       unzip -oq "$WORK/capi.zip" -d "$WORK"
     else
-      tar -xf "$WORK/capi.zip" -C "$WORK"   # bsdtar reads zip on Win/macOS
+      # Windows' own bsdtar reads zip. Plain `tar` under Git Bash is GNU tar,
+      # which does not.
+      local wintar="/c/Windows/System32/tar.exe"
+      [[ -x "$wintar" ]] || { echo "no unzip and no $wintar" >&2; exit 1; }
+      "$wintar" -xf "$WORK/capi.zip" -C "$WORK"
     fi
   else
     tar -xf "$WORK/capi.${ext}" -C "$WORK"
@@ -74,6 +78,8 @@ fetch() {
   local extracted="$WORK/${asset}"
   mkdir -p "$DEST_BASE/$platdir"
   cp "$extracted/lib/$libname" "$dest"
+  # Shipped with the library in the hqplugin release archive.
+  cp "$extracted/LICENSE" "$DEST_BASE/$platdir/LICENSE"
   # Refresh committed headers from the same release for ffigen parity.
   rm -rf "$DEST_BASE/include"
   cp -R "$extracted/include" "$DEST_BASE/include"

@@ -11,6 +11,10 @@ Build Tier-2 HelloHQ plugins in TS/JS, two ways:
 
 Both share `PROTOCOL_VERSION = "0.1.0"`.
 
+```bash
+npm install @hellohq/plugin-sdk
+```
+
 ---
 
 ## Component Model plugins (`@hellohq/plugin-sdk/component`)
@@ -38,7 +42,7 @@ export const guest = definePlugin({
 
 The export **must** be named `guest` (it matches `export guest;` in the WIT
 world). A complete, component-verified example is in
-[`examples/component-quickstart-js`](../../examples/component-quickstart-js).
+[`examples/component-quickstart-js`](https://github.com/HelloHQ/plugin-sdk/tree/main/examples/component-quickstart-js).
 
 ### API surface
 
@@ -89,7 +93,7 @@ npx jco componentize dist/plugin.bundle.js \
 wasm-tools component wit my_plugin.component.wasm   # or: npx jco wit ...
 ```
 
-See the example's [`build.sh`](../../examples/component-quickstart-js/build.sh).
+See the example's [`build.sh`](https://github.com/HelloHQ/plugin-sdk/blob/main/examples/component-quickstart-js/build.sh).
 
 ### ⚠️ JS plugins require host WASI
 
@@ -127,14 +131,14 @@ also ships separately in
 [`@bytecodealliance/preview3-shim`](https://github.com/bytecodealliance/jco/tree/main/packages/preview3-shim).
 So JS is where Go was before its spike — real and working, just not yet in a
 published release. (Rust + Go build streaming inference today; Rust on released
-tools, Go on an unreleased toolchain.) See [`wit/README.md`](./wit/README.md).
+tools, Go on an unreleased toolchain.) See [`wit/README.md`](https://github.com/HelloHQ/plugin-sdk/blob/main/sdks/js/wit/README.md).
 
 ### Vendored WIT
 
-[`wit/hellohq-plugin.wit`](./wit/) is vendored from the SSOT,
+[`wit/hellohq-plugin.wit`](https://github.com/HelloHQ/plugin-sdk/tree/main/sdks/js/wit) is vendored from the SSOT,
 `HelloHQ/plugin-protocol`. Re-sync with `./scripts/sync-wit.sh` (or
 `npm run sync:wit`). `wit/component.wit` is the SDK-local build world. See
-[`wit/README.md`](./wit/README.md).
+[`wit/README.md`](https://github.com/HelloHQ/plugin-sdk/blob/main/sdks/js/wit/README.md).
 
 ### Toolchain versions
 

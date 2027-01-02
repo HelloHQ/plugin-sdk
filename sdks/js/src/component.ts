@@ -1,5 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //
+// The references below declare the `hellohq:plugin/*` modules. They go through
+// `../src` so the same path resolves from `src/` here and from `dist/` in the
+// published package.
+/// <reference path="../src/generated/interfaces/hellohq-plugin-events.d.ts" preserve="true" />
+/// <reference path="../src/generated/interfaces/hellohq-plugin-guest.d.ts" preserve="true" />
+/// <reference path="../src/generated/interfaces/hellohq-plugin-inference.d.ts" preserve="true" />
+/// <reference path="../src/generated/interfaces/hellohq-plugin-log.d.ts" preserve="true" />
+/// <reference path="../src/generated/interfaces/hellohq-plugin-storage.d.ts" preserve="true" />
+/// <reference path="../src/generated/interfaces/hellohq-plugin-types.d.ts" preserve="true" />
+/// <reference path="../src/generated/interfaces/hellohq-plugin-workspace.d.ts" preserve="true" />
+//
 // HelloHQ Tier-2 **Component Model** plugin SDK for TypeScript / JavaScript.
 //
 // Build a HelloHQ plugin as a WebAssembly **component** against the canonical

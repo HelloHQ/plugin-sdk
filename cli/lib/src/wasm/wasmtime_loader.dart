@@ -34,8 +34,10 @@ class CliWasmtimeLib {
     final path = _resolve();
     if (path == null) {
       throw StateError(
-        'libwasmtime not found. Run scripts/fetch-wasmtime-libs.sh in the '
-        'plugin-sdk repo, or set HQPLUGIN_WASMTIME_LIB to the library path.',
+        'libwasmtime not found. A released hqplugin has it beside the '
+        'executable: keep the files of the archive together. From source, run '
+        'scripts/fetch-wasmtime-libs.sh in the plugin-sdk repo. Or set '
+        'HQPLUGIN_WASMTIME_LIB to the library path.',
       );
     }
     return _lib = DynamicLibrary.open(path);
@@ -48,6 +50,15 @@ class CliWasmtimeLib {
     final fileName = _libFileName();
     final plat = _platformDir();
     if (fileName == null || plat == null) return null;
+
+    // A released hqplugin ships its own libwasmtime beside the executable. It
+    // wins over anything found near the working directory.
+    final bundled = p.join(
+      p.dirname(File(Platform.resolvedExecutable).resolveSymbolicLinksSync()),
+      fileName,
+    );
+    if (File(bundled).existsSync()) return bundled;
+
     final rel = p.join('third_party', 'wasmtime', plat, fileName);
 
     final roots = <String>{

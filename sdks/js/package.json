@@ -21,8 +21,16 @@
     "src",
     "wit"
   ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "homepage": "https://developer.hellohq.com",
+  "bugs": "https://github.com/HelloHQ/plugin-sdk/issues",
+  "author": "HelloHQ",
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build",
     "test": "npm run build && node --test test/hqhost.test.mjs",
     "gen:types": "jco guest-types wit/ -n hellohq-plugin -o src/generated --all-features",
     "sync:wit": "./scripts/sync-wit.sh"

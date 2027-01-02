@@ -1,9 +1,11 @@
 name: Release hqplugin
 
-# Tag cli/vX.Y.Z builds hqplugin from this repo and attaches the binaries to a
-# GitHub release. The CLI is not a pub.dev package: cli/pubspec.yaml depends on
-# the in-repo mock host, so publish_to stays none. The tag does not match
-# release-plugin.yml (`*-v*` does not match a slash).
+# Tag cli/vX.Y.Z builds hqplugin from this repo and attaches one archive per
+# platform to a GitHub release: the executable, the Wasmtime library that
+# `hqplugin test --wasm` loads, and the licences (scripts/package_cli.py). The
+# CLI is not a pub.dev package: cli/pubspec.yaml depends on the in-repo mock
+# host, so publish_to stays none. The tag does not match release-plugin.yml
+# (`*-v*` does not match a slash). Actions are pinned by commit.
 
 on:
   push:
@@ -35,32 +37,60 @@ jobs:
           - os: macos-15-intel
             artifact: hqplugin-macos-x64
           - os: windows-latest
-            artifact: hqplugin-windows-x64.exe
+            artifact: hqplugin-windows-x64
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dart-lang/setup-dart@v1
-        with:
-          sdk: stable
-      - name: Compile hqplugin
-        working-directory: cli
-        run: dart pub get && dart compile exe bin/hqplugin.dart -o ../${{ matrix.artifact }}
-      - name: Record the checksum
+          fetch-depth: 0
+      - name: Tag names the CLI version, on a commit of main
         shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "${{ matrix.artifact }}" > "checksum-${{ matrix.artifact }}.txt"
-          else
-            shasum -a 256 "${{ matrix.artifact }}" > "checksum-${{ matrix.artifact }}.txt"
-          fi
-      - uses: actions/upload-artifact@v7
+          version=$(sed -n 's/^version: //p' cli/pubspec.yaml | tr -d '\r')
+          [[ "$TAG" == "cli/v$version" ]] || {
+            echo "::error::tag $TAG but cli/pubspec.yaml says $version"; exit 1; }
+          git merge-base --is-ancestor HEAD origin/main || {
+            echo "::error::the tagged commit is not on main"; exit 1; }
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
+        with:
+          sdk: '3.14.5'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Fetch Wasmtime (pinned hash)
+        shell: bash
+        run: bash scripts/fetch-wasmtime-libs.sh
+      - run: dart pub get
+        working-directory: cli
+      - name: Build the archive
+        shell: bash
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
+        run: python scripts/package_cli.py --artifact "$ARTIFACT" --out dist
+      - name: Run it from a clean folder
+        shell: bash
+        run: python scripts/package_smoke.py cli --archive dist/hqplugin-*
+      - name: Record the checksum
+        shell: bash
+        working-directory: dist
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          set -euo pipefail
+          file=$(ls "$ARTIFACT".*)
+          python - "$file" "checksum-$ARTIFACT.txt" <<'PY'
+          import hashlib, pathlib, sys
+          name, out = sys.argv[1:]
+          digest = hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()
+          pathlib.Path(out).write_bytes(f"{digest}  {name}\n".encode())
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}
-          path: |
-            ${{ matrix.artifact }}
-            checksum-${{ matrix.artifact }}.txt
+          path: dist/*
           if-no-files-found: error
           retention-days: 7
 
@@ -74,7 +104,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ${{ runner.temp }}/release
           merge-multiple: true
@@ -96,7 +126,7 @@ jobs:
             exit 1
           fi
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/release/hqplugin-*
       - name: Create the GitHub release

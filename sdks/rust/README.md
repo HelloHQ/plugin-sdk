@@ -1,7 +1,7 @@
 # hellohq-plugin-sdk (Rust)
 
 Build **Tier-2 HelloHQ plugins** as WebAssembly **components** against the
-canonical [`hellohq:plugin@0.1.0`](./wit/hellohq-plugin.wit) WIT. Compiles to
+canonical [`hellohq:plugin@0.1.0`](https://github.com/HelloHQ/plugin-sdk/blob/main/sdks/rust/wit/hellohq-plugin.wit) WIT. Compiles to
 `wasm32-unknown-unknown`, then `wasm-tools component new` wraps it into a
 Component Model component the host loads via Wasmtime — no JIT on iOS (Pulley),
 fast startup, mobile-friendly.
@@ -10,10 +10,11 @@ The host **implements and permission-gates every import**; an interface the
 plugin never calls is tree-shaken out of the built component and is therefore
 structurally unreachable.
 
-> This crate (`0.2.x`) targets the Component Model. It supersedes the legacy
-> core-module ABI (raw `wasm32-unknown-unknown` + a `{"method":…}` JSON
-> `hq_read` protocol) shipped in `0.1.x` — there are no consumers of the legacy
-> ABI.
+## Install
+
+```bash
+cargo add hellohq-plugin-sdk
+```
 
 ## Quickstart
 
@@ -50,7 +51,7 @@ export_plugin!(MyPlugin);
 ```
 
 A complete, component-verified example is in
-[`examples/component-quickstart`](../../examples/component-quickstart).
+[`examples/component-quickstart`](https://github.com/HelloHQ/plugin-sdk/tree/main/examples/component-quickstart).
 
 ## Build workflow
 
@@ -110,14 +111,14 @@ the stream **yields**, so it must run in an `async` context — and the canonica
 `guest.run` export is **sync**. To stream end to end, build against the
 `inference-quickstart` world (`wit/quickstart.wit`), whose `run` is an
 `async func`. See
-[`examples/component-quickstart/INFERENCE.md`](../../examples/component-quickstart/INFERENCE.md)
+[`examples/component-quickstart/INFERENCE.md`](https://github.com/HelloHQ/plugin-sdk/blob/main/examples/component-quickstart/INFERENCE.md)
 for a working example.
 
 ## Vendored WIT
 
-[`wit/hellohq-plugin.wit`](./wit/) is vendored from the SSOT,
+[`wit/hellohq-plugin.wit`](https://github.com/HelloHQ/plugin-sdk/tree/main/sdks/rust/wit) is vendored from the SSOT,
 `HelloHQ/plugin-protocol`. Re-sync with `./scripts/sync-wit.sh`. See
-[`wit/README.md`](./wit/README.md). (A submodule would be cleaner long-term —
+[`wit/README.md`](https://github.com/HelloHQ/plugin-sdk/blob/main/sdks/rust/wit/README.md). (A submodule would be cleaner long-term —
 tracked as a follow-up.)
 
 ## Testing
