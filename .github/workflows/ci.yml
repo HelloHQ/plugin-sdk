@@ -776,3 +776,49 @@ jobs:
             fi
           done
           echo "✅ All SDKs agree on PROTOCOL_VERSION=$PY"
+
+  # ── Packages: what a release would publish, used from a clean folder ───────
+  # Builds each SDK package and the hqplugin archive, checks their contents,
+  # then installs and runs them outside the checkout. Publishes nothing.
+  packages:
+    name: Packages (install test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install wasm-tools (Component Model toolchain)
+        uses: bytecodealliance/actions/wasm-tools/setup@v1
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          ignore-nothing-to-cache: true
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: sdks/go/go.sum
+
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: '3.8'
+
+      - name: Fetch Wasmtime native lib
+        run: bash scripts/fetch-wasmtime-libs.sh
+
+      - run: dart pub get
+        working-directory: cli
+
+      - name: Build, install and use every package
+        run: |
+          for p in rust js python go; do
+            python3 scripts/package_smoke.py "$p" --out build/packages
+          done
+          python3 scripts/package_smoke.py cli --out build/packages --wasm build/packages/hello-world.wasm

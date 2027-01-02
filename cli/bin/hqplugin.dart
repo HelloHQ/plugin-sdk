@@ -9,6 +9,9 @@ import 'package:hqplugin/src/keys_enroll.dart';
 import 'package:hqplugin/src/publish.dart';
 import 'package:hqplugin/src/test_cmd.dart';
 
+/// The CLI version; equal to `version` in pubspec.yaml (test/version_test.dart).
+const String hqpluginVersion = '0.2.0';
+
 Future<void> main(List<String> args) async {
   final runner =
       CommandRunner<int>('hqplugin', 'Build, test, and publish HelloHQ plugins.')
@@ -16,8 +19,18 @@ Future<void> main(List<String> args) async {
         ..addCommand(_TestCommand())
         ..addCommand(_PublishCommand())
         ..addCommand(_KeysCommand());
+  runner.argParser.addFlag(
+    'version',
+    negatable: false,
+    help: 'Print the hqplugin version.',
+  );
   try {
-    exitCode = await runner.run(args) ?? 0;
+    final parsed = runner.parse(args);
+    if (parsed['version'] as bool) {
+      stdout.writeln('hqplugin $hqpluginVersion');
+      return;
+    }
+    exitCode = await runner.runCommand(parsed) ?? 0;
   } on UsageException catch (e) {
     stderr.writeln(e);
     exitCode = 64;

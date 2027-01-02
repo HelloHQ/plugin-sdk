@@ -1,13 +1,23 @@
 name: Release SDKs
 
 # Tag-triggered SDK release (plugin-sdk#46). A tag is the release:
-#   sdks/go/vX.Y.Z       the Go module (the tag is what `go install` fetches)
+#   sdks/go/vX.Y.Z       the Go module (the tag is what `go get` fetches)
 #   sdks/rust/vX.Y.Z     crates.io
 #   sdks/js/vX.Y.Z       npm, with provenance
-#   sdks/python/vX.Y.Z   PyPI trusted publishing
+#   sdks/python/vX.Y.Z   PyPI, with attestations
 # A slash in the tag keeps these off release-plugin.yml, whose filter is `*-v*`.
-# crates.io, npm and PyPI use the sdk-release environment. Do not push a tag
-# until that environment has the registry credentials for the language.
+#
+# No registry token is stored anywhere. Each registry trusts this workflow file
+# in the sdk-release environment (OIDC trusted publishing) and hands the job a
+# short-lived credential. RELEASING.md has the one-time setup.
+#
+#   check     the tag names the package's own version, on a commit of main
+#   build     build and use the package from a clean folder; holds no credential
+#   publish   uploads; the only jobs with id-token. npm and PyPI publish the
+#             files `build` made and run nothing from the repository. cargo has
+#             no "upload this file", so it repackages the same commit with
+#             --no-verify, which compiles nothing.
+# Actions are pinned by commit: a moved tag must not reach a publishing job.
 
 on:
   push:
@@ -24,97 +34,138 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  go:
-    name: Go module
-    if: github.repository == 'HelloHQ/plugin-sdk' && startsWith(github.ref_name, 'sdks/go/')
+  check:
+    name: Check the tag
+    if: github.repository == 'HelloHQ/plugin-sdk'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      lang: ${{ steps.tag.outputs.lang }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Tag matches the package
+        id: tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python3 scripts/release_sdk_check.py check --tag "$TAG" --github-output "$GITHUB_OUTPUT"
+      - name: Tagged commit is on main
+        run: |
+          git merge-base --is-ancestor HEAD origin/main || {
+            echo "::error::the tagged commit is not on main"; exit 1; }
+
+  build:
+    name: Build and try the package
+    needs: check
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Tag matches the package
-        env:
-          TAG: ${{ github.ref_name }}
-        run: python3 scripts/release_sdk_check.py check --tag "$TAG"
-      - uses: actions/setup-go@v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        if: needs.check.outputs.lang == 'rust'
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: needs.check.outputs.lang == 'js'
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        if: needs.check.outputs.lang == 'python'
+        with:
+          enable-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: needs.check.outputs.lang == 'go'
         with:
           go-version: '1.27.3'
-      - name: Test the module the tag publishes
+          cache: false
+      - name: Go tests
+        if: needs.check.outputs.lang == 'go'
         working-directory: sdks/go
         run: go test ./...
+      - name: Build, check the contents, install and use
+        env:
+          SDK_LANG: ${{ needs.check.outputs.lang }}
+        run: python3 scripts/package_smoke.py "$SDK_LANG" --out "$RUNNER_TEMP/packages"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.check.outputs.lang == 'js' || needs.check.outputs.lang == 'python'
+        with:
+          name: package
+          path: |
+            ${{ runner.temp }}/packages/*.tgz
+            ${{ runner.temp }}/packages/python/*
+          if-no-files-found: error
+          retention-days: 7
 
   rust:
     name: crates.io
-    if: github.repository == 'HelloHQ/plugin-sdk' && startsWith(github.ref_name, 'sdks/rust/')
+    needs: [check, build]
+    if: needs.check.outputs.lang == 'rust'
     runs-on: ubuntu-latest
     environment: sdk-release
     permissions:
       contents: read
+      id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Tag matches the package
-        env:
-          TAG: ${{ github.ref_name }}
-        run: python3 scripts/release_sdk_check.py check --tag "$TAG"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
       - name: Publish hellohq-plugin-sdk
         working-directory: sdks/rust
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish --locked
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --no-verify
 
   javascript:
     name: npm
-    if: github.repository == 'HelloHQ/plugin-sdk' && startsWith(github.ref_name, 'sdks/js/')
+    needs: [check, build]
+    if: needs.check.outputs.lang == 'js'
     runs-on: ubuntu-latest
     environment: sdk-release
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v7
+      # Trusted publishing needs npm 11.5.1 or later; Node 24 has it.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          persist-credentials: false
-      - name: Tag matches the package
-        env:
-          TAG: ${{ github.ref_name }}
-        run: python3 scripts/release_sdk_check.py check --tag "$TAG"
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
+          node-version: 24
           registry-url: https://registry.npmjs.org
-      - name: Build and publish @hellohq/plugin-sdk
-        working-directory: sdks/js
-        run: npm ci && npm run build && npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: package
+      - name: Publish @hellohq/plugin-sdk
+        run: npm publish ./package/*.tgz --access public --ignore-scripts
 
   python:
     name: PyPI
-    if: github.repository == 'HelloHQ/plugin-sdk' && startsWith(github.ref_name, 'sdks/python/')
+    needs: [check, build]
+    if: needs.check.outputs.lang == 'python'
     runs-on: ubuntu-latest
     environment: sdk-release
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          persist-credentials: false
-      - name: Tag matches the package
-        env:
-          TAG: ${{ github.ref_name }}
-        run: python3 scripts/release_sdk_check.py check --tag "$TAG"
-      - uses: astral-sh/setup-uv@v7
-        with:
-          ignore-nothing-to-cache: true
-      - name: Build the sdist and wheel
-        run: uv build --sdist --wheel --out-dir sdks/python/dist sdks/python
+          name: package
+          path: package
       - name: Publish hellohq-plugin-sdk
-        uses: pypa/gh-action-pypi-publish@v1.13.0
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
-          packages-dir: sdks/python/dist
+          packages-dir: package/python
