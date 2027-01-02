@@ -7,6 +7,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:hqplugin/src/author_signing.dart';
+import 'package:hqplugin/src/key_protection.dart';
 import 'package:hqplugin/src/keys_cmd.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -578,18 +579,24 @@ void main() {
     late FakeOpenSsl fake;
     late StringBuffer out;
     late StringBuffer err;
+    late MemorySecretStore store;
     setUp(() {
       fake = FakeOpenSsl();
       out = StringBuffer();
       err = StringBuffer();
+      store = MemorySecretStore();
     });
 
     Future<int> generate(String? dir) => runKeysGenerate(
+      KeysContext(
+        runner: fake.call,
+        stdinRunner: fake.callWithStdin,
+        environment: const {},
+        secrets: testSecrets(store: store),
+        out_: out,
+        err_: err,
+      ),
       outDir: dir,
-      runner: fake.call,
-      environment: const {},
-      out_: out,
-      err_: err,
     );
 
     test('--out is required (exit 64)', () async {
@@ -619,7 +626,8 @@ void main() {
         expect(shown, contains(pub['ed25519'] as String));
         expect(shown, contains(pub['ml-dsa-65'] as String));
         expect(shown, contains(p.join(target, kEd25519KeyFile)));
-        expect(shown, contains('Back both .pem files up offline'));
+        expect(shown, contains('hqplugin keys export'));
+        expect(shown, isNot(contains(store.entries.values.single)));
         expect(shown, contains('revoke'));
         expect(shown, isNot(contains(kFakeSecretMarker)));
         expect(shown, isNot(contains('BEGIN')));
@@ -686,26 +694,10 @@ void main() {
       final dir = tempDir('hqplugin_keys_');
       final target = p.join(dir.path, 'author');
       // ED25519 is generated first, then the run fails on ML-DSA.
-      var generated = 0;
-      Future<ProcessResult> runner(String exe, List<String> args) async {
-        if (args.first == 'genpkey' &&
-            args[2] == 'ML-DSA-65' &&
-            generated++ > 0) {
-          return ProcessResult(1, 1, '', 'boom');
-        }
-        return fake.call(exe, args);
-      }
-
-      // The probe consumes the first ML-DSA genpkey, the real one then fails.
-      final code = await runKeysGenerate(
-        outDir: target,
-        runner: runner,
-        environment: const {},
-        out_: out,
-        err_: err,
-      );
-      expect(code, 69);
+      fake.genMlDsaExit = 1;
+      expect(await generate(target), 69);
       expect(Directory(target).existsSync(), isFalse);
+      expect(store.entries, isEmpty);
     });
 
     test('a pre-existing directory is kept when generation fails', () async {
@@ -813,18 +805,27 @@ void main() {
       final dir = tempDir('hqplugin_keys_');
       final out = StringBuffer();
       final err = StringBuffer();
+      final secrets = testSecrets();
       final code = await runKeysGenerate(
+        KeysContext(
+          opensslPath: _caps.executable,
+          environment: const {},
+          secrets: secrets,
+          out_: out,
+          err_: err,
+        ),
         outDir: p.join(dir.path, 'k'),
-        opensslPath: _caps.executable,
-        environment: const {},
-        out_: out,
-        err_: err,
       );
       expect(code, 0, reason: '$err');
       final keyDir = p.join(dir.path, 'k');
       expect(
         Directory(keyDir).listSync().map((e) => p.basename(e.path)).toSet(),
-        {kEd25519KeyFile, kMlDsa65KeyFile, kPublicKeysFile},
+        {
+          kEd25519KeyFile,
+          kMlDsa65KeyFile,
+          kPublicKeysFile,
+          kKeyProtectionFile,
+        },
       );
       if (!Platform.isWindows) {
         for (final f in [kEd25519KeyFile, kMlDsa65KeyFile]) {
@@ -847,7 +848,11 @@ void main() {
       }
       expect('$out$err', isNot(contains('PRIVATE KEY')));
 
-      final signer = await OpenSslHybridSigner.open(tool, keyDir);
+      final signer = await OpenSslHybridSigner.open(
+        tool,
+        keyDir,
+        unlock: secrets.unlock,
+      );
       final pub =
           jsonDecode(File(p.join(keyDir, kPublicKeysFile)).readAsStringSync())
               as Map<String, dynamic>;
@@ -875,11 +880,14 @@ void main() {
       final before = File(p.join(keyDir, kMlDsa65KeyFile)).readAsBytesSync();
       expect(
         await runKeysGenerate(
+          KeysContext(
+            opensslPath: _caps.executable,
+            environment: const {},
+            secrets: secrets,
+            out_: StringBuffer(),
+            err_: StringBuffer(),
+          ),
           outDir: keyDir,
-          opensslPath: _caps.executable,
-          environment: const {},
-          out_: StringBuffer(),
-          err_: StringBuffer(),
         ),
         65,
       );

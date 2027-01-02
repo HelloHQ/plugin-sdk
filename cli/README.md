@@ -240,11 +240,11 @@ enrolled key. Three steps; the first two are once per author:
    hqplugin keys generate --out ~/.hqplugin/keys
    ```
 
-   This writes `ed25519.pem` and `ml-dsa-65.pem` (private; mode 600 on POSIX,
-   and it never overwrites an existing key) and `public-keys.json`, the two raw
-   public keys, and prints only the public keys and the file paths. On Windows
-   the files inherit the folder's access list; the command prints an `icacls`
-   line to restrict it.
+   This writes `ed25519.pem` and `ml-dsa-65.pem` (private and always encrypted,
+   readable by your user only), `key-protection.json` (how they open, see
+   [Key protection](#key-protection)) and `public-keys.json`, the two raw public
+   keys. It never overwrites an existing key, and prints only the public keys
+   and the file paths.
 2. **Build the enrollment.** The registry enrolls an author through a reviewed
    PR that adds `authors/<slug>.json`: your identity, your two public keys, the
    plugin id prefixes you may sign and a proof that you hold each of the keys.
@@ -338,17 +338,62 @@ and exit 69, naming the version they found, when it is missing or too old. Use
 `--openssl "$(brew --prefix openssl@3)/bin/openssl"`. The system `openssl` on
 macOS is LibreSSL and cannot do ML-DSA. The `openssl` that ships with Git for
 Windows may be older than 3.5: check `openssl version`. The keys are the
-ordinary PEM files openssl writes, so `node scripts/author-signatures.mjs sign
---ed25519-key ed25519.pem --mldsa-key ml-dsa-65.pem` in the registry and this
-CLI sign interchangeably.
+ordinary encrypted PEM files openssl writes, so `node
+scripts/author-signatures.mjs sign --ed25519-key ed25519.pem --mldsa-key
+ml-dsa-65.pem` in the registry and this CLI sign interchangeably; the script's
+openssl asks for the passphrase, so give it a passphrase copy from `keys
+export`.
 
 **Custody.** The private keys never leave your machine: they are only paths
-handed to `openssl`, and the CLI never reads, prints, logs or uploads them (the
-PR carries signatures and public keys only). Back both `.pem` files up offline.
-They cannot be recovered; losing them means enrolling new keys. If a key
-leaks, ask the registry to revoke your enrollment (`"revoked": true` in
-`authors/<slug>.json`); apps then stop trusting your certificate on their next
-catalog refresh.
+handed to `openssl`. The CLI looks only at a file's PEM header line, to see
+whether it is encrypted, and never reads, prints, logs or uploads the keys (the
+PR carries signatures and public keys only). Make a backup with `keys export`
+and keep it offline. Lost keys cannot be recovered; losing them means enrolling
+new ones. If a key leaks, ask the registry to revoke your enrollment
+(`"revoked": true` in `authors/<slug>.json`); apps then stop trusting your
+certificate on their next catalog refresh.
+
+#### Key protection
+
+The key files are PKCS#8 PEM encrypted with AES-256 and a scrypt-derived key.
+What opens them is one of:
+
+| `--protection` | What opens the files |
+|---|---|
+| `keychain` (default) | A random 256-bit secret in the macOS Keychain, Windows Credential Manager or the Linux Secret Service (needs `secret-tool`, package `libsecret-tools` or `libsecret`). |
+| `passphrase` | A passphrase you type: at least 12 ASCII characters. Also the default when there is no keychain. |
+
+Without a keychain or a terminal to ask on, `keys generate` stops (exit 69): it
+never writes unencrypted keys. For a script, `--new-passphrase-file <file>` sets
+the passphrase of new keys, and `--passphrase-file <file>` or
+`$HQPLUGIN_AUTHOR_KEY_PASSPHRASE_FILE` opens existing ones. The passphrase is the
+first line of the file. There is no variable for the passphrase itself, because
+every program the CLI starts would inherit it.
+
+```bash
+# Keys made by hqplugin 0.1 are not encrypted. Encrypt them in place; they stay
+# the same keys, so your enrollment still holds.
+hqplugin keys protect --keys ~/.hqplugin/keys
+
+# A backup: a copy under a passphrase. The files of a keychain-protected
+# directory open only with this computer's keychain, so copying them is not one.
+hqplugin keys export --keys ~/.hqplugin/keys --out /Volumes/backup/hqplugin-keys
+
+# Restore it on a new computer.
+hqplugin keys export --keys /Volumes/backup/hqplugin-keys \
+  --out ~/.hqplugin/keys --protection keychain
+```
+
+`publish` and `keys enroll` still sign with unencrypted keys, and warn. After
+`keys protect`, unencrypted copies can remain in backups, snapshots and synced
+folders; delete them.
+
+What this does and does not cover: a copied key directory, backup or disk is
+useless without the keychain or the passphrase. A program running as you while
+the keychain is unlocked can still ask for the secret. macOS then asks you first
+when the program is not the one that saved it, so it also asks again after an
+`hqplugin` update; with `dart run`, that program is `dart` itself. Windows and
+most Linux keyrings do not ask.
 
 The tests for this are `test/author_signing_test.dart` (statement vectors from
 the registry, the signer against a fake and a real openssl) and
@@ -365,6 +410,10 @@ refuse a reused key and an overlapping prefix. They use `$HELLOHQ_PLUGIN_REGISTR
 checkout; `HELLOHQ_REQUIRE_REGISTRY=1` fails instead of skipping) and
 `$HQPLUGIN_OPENSSL`; the ML-DSA ones skip without OpenSSL 3.5+ unless
 `HQPLUGIN_REQUIRE_OPENSSL_PQ=1`.
+Key protection is covered by `test/key_protection_test.dart`, and the system
+keychains by `test/secret_store_test.dart`: a temporary keychain file on macOS,
+Credential Manager on Windows, and on Linux a throwaway keyring session
+(`HQPLUGIN_TEST_SECRET_SERVICE=1`).
 
 `test/publish_network_test.dart` dry-runs against the real released
 hello-world; it runs only with `HQPLUGIN_NETWORK_TESTS=1`.

@@ -6,7 +6,9 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:hqplugin/src/author_signing.dart';
+import 'package:hqplugin/src/key_protection.dart';
 import 'package:hqplugin/src/keys_enroll.dart' show nodeHasMlDsa;
+import 'package:hqplugin/src/secrets/secret_store.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -42,6 +44,12 @@ class FakeOpenSsl {
   /// Non-zero: `genpkey` for ED25519 exits with it.
   int genEd25519Exit = 0;
 
+  /// Non-zero: the encrypted `genpkey` for ML-DSA-65 exits with it.
+  int genMlDsaExit = 0;
+
+  /// Non-zero: `pkcs8 -topk8` fails.
+  int encryptExit = 0;
+
   /// Verification results used before [verifies] applies (first call first).
   final List<bool> verifyQueue = [];
 
@@ -53,7 +61,36 @@ class FakeOpenSsl {
   /// Every temp directory a message or signature was written into.
   final Set<String> tempDirs = {};
 
-  Future<ProcessResult> call(String exe, List<String> args) async {
+  /// Every standard input given to [callWithStdin].
+  final List<String> stdins = [];
+
+  Future<ProcessResult> call(String exe, List<String> args) =>
+      _call(exe, args, const []);
+
+  /// An `OpenSslStdinRunner`: as [call], for the commands that take
+  /// passphrases, one per line in the order openssl reads them.
+  Future<ProcessResult> callWithStdin(
+    String exe,
+    List<String> args,
+    String stdin,
+  ) {
+    stdins.add(stdin);
+    return _call(exe, args, const LineSplitter().convert(stdin));
+  }
+
+  Future<ProcessResult> _call(
+    String exe,
+    List<String> allArgs,
+    List<String> passphrases,
+  ) async {
+    var args = allArgs;
+    String? passIn;
+    final at = args.indexOf('-passin');
+    if (at >= 0 && args[at + 1] == 'stdin') {
+      args = [...args.take(at), ...args.skip(at + 2)];
+      passIn = passphrases.first;
+      passphrases = passphrases.sublist(1);
+    }
     if (!installed) {
       throw ProcessException(exe, args, 'No such file or directory', 2);
     }
@@ -77,6 +114,45 @@ class FakeOpenSsl {
         writeKey(out, alg, 'secret-${calls.length}');
         return ProcessResult(1, 0, '', '');
       case [
+        'genpkey',
+        '-algorithm',
+        final alg,
+        '-aes-256-cbc',
+        '-pass',
+        'stdin',
+        '-out',
+        final out,
+      ]:
+        final failing = alg == 'ED25519' ? genEd25519Exit : genMlDsaExit;
+        if (failing != 0) return ProcessResult(1, failing, '', 'no genpkey\n');
+        writeKey(
+          out,
+          alg,
+          'secret-${calls.length}',
+          passphrase: passphrases.single,
+        );
+        return ProcessResult(1, 0, '', '');
+      case [
+        'pkcs8',
+        '-topk8',
+        '-in',
+        final key,
+        '-passout',
+        'stdin',
+        '-v2',
+        'aes-256-cbc',
+        '-scrypt',
+        ...,
+        '-out',
+        final out,
+      ]:
+        final k = _readKey(key, passIn);
+        if (k == null || encryptExit != 0) {
+          return ProcessResult(1, 1, '', 'cannot read key\n');
+        }
+        writeKey(out, k.alg, k.secret, passphrase: passphrases.single);
+        return ProcessResult(1, 0, '', '');
+      case [
         'pkey',
         '-in',
         final key,
@@ -86,7 +162,7 @@ class FakeOpenSsl {
         '-out',
         final out,
       ]:
-        final k = _readKey(key);
+        final k = _readKey(key, passIn);
         if (k == null) return ProcessResult(1, 1, '', 'cannot read key\n');
         final alg = _algOf(k.alg);
         final raw = _expand(k.id, alg.publicKeyBytes);
@@ -94,7 +170,7 @@ class FakeOpenSsl {
         File(out).writeAsBytesSync([...alg.spkiPrefix, ...raw]);
         return ProcessResult(1, 0, '', '');
       case ['pkey', '-in', final key, '-pubout', '-out', final out]:
-        final k = _readKey(key);
+        final k = _readKey(key, passIn);
         if (k == null) return ProcessResult(1, 1, '', 'cannot read key\n');
         File(out).writeAsStringSync(
           '-----BEGIN PUBLIC KEY-----\nFAKEPUB ${k.alg} ${k.id}\n'
@@ -113,7 +189,7 @@ class FakeOpenSsl {
         final out,
       ]:
         if (signExit != 0) return ProcessResult(1, signExit, '', signStderr);
-        final k = _readKey(key);
+        final k = _readKey(key, passIn);
         if (k == null) return ProcessResult(1, 1, '', 'cannot read key\n');
         final alg = _algOf(k.alg);
         File(out).writeAsBytesSync(
@@ -158,14 +234,25 @@ class FakeOpenSsl {
     return ProcessResult(1, 2, '', 'fake openssl: unexpected args $args\n');
   }
 
-  /// Writes a fake private key of [alg] (`ED25519` / `ML-DSA-65`).
-  static void writeKey(String path, String alg, String secret) {
+  /// Writes a fake private key of [alg] (`ED25519` / `ML-DSA-65`),
+  /// encrypted (after a fashion) when there is a [passphrase].
+  static void writeKey(
+    String path,
+    String alg,
+    String secret, {
+    String? passphrase,
+  }) {
+    final kind = passphrase == null ? 'PRIVATE KEY' : 'ENCRYPTED PRIVATE KEY';
     File(path).writeAsStringSync(
-      '-----BEGIN PRIVATE KEY-----\n'
+      '-----BEGIN $kind-----\n'
+      '${passphrase == null ? '' : 'LOCK ${_lock(passphrase)}\n'}'
       'FAKE $alg $kFakeSecretMarker-$secret\n'
-      '-----END PRIVATE KEY-----\n',
+      '-----END $kind-----\n',
     );
   }
+
+  static String _lock(String passphrase) =>
+      sha256.convert(utf8.encode(passphrase)).toString();
 
   /// A directory holding fake `ed25519.pem` and `ml-dsa-65.pem`.
   static Directory keyDir({String secret = 'one'}) {
@@ -213,13 +300,24 @@ class FakeOpenSsl {
   static HybridAlgorithm _algOf(String name) =>
       name == 'ML-DSA-65' ? HybridAlgorithm.mlDsa65 : HybridAlgorithm.ed25519;
 
-  static ({String alg, String id})? _readKey(String path) {
+  static ({String alg, String id, String secret})? _readKey(
+    String path,
+    String? passphrase,
+  ) {
     final f = File(path);
     if (!f.existsSync()) return null;
     final text = f.readAsStringSync();
-    final m = RegExp(r'FAKE (\S+) ').firstMatch(text);
+    final lock = RegExp(r'LOCK (\S+)').firstMatch(text)?.group(1);
+    if (lock != null && (passphrase == null || _lock(passphrase) != lock)) {
+      return null;
+    }
+    final m = RegExp('FAKE (\\S+) $kFakeSecretMarker-(\\S+)').firstMatch(text);
     if (m == null) return null;
-    return (alg: m.group(1)!, id: sha256.convert(utf8.encode(text)).toString());
+    return (
+      alg: m.group(1)!,
+      id: sha256.convert(utf8.encode(m.group(0)!)).toString(),
+      secret: m.group(2)!,
+    );
   }
 
   static Uint8List _expand(String seed, int n) {
@@ -242,6 +340,58 @@ class FakeOpenSsl {
     }
     return true;
   }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Key protection
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// A keychain in memory. [broken] set: every call fails with it.
+class MemorySecretStore implements SecretStore {
+  final Map<String, String> entries = {};
+  String? broken;
+
+  @override
+  String get name => 'the test keychain';
+
+  void _check() {
+    final why = broken;
+    if (why != null) throw SecretStoreException(why);
+  }
+
+  @override
+  Future<void> write(String id, String secret) async {
+    _check();
+    entries[id] = secret;
+  }
+
+  @override
+  Future<String?> read(String id) async {
+    _check();
+    return entries[id];
+  }
+
+  @override
+  Future<void> delete(String id) async {
+    _check();
+    entries.remove(id);
+  }
+}
+
+/// Never the real keychain, and never a real prompt: [typed] holds what the
+/// person answers, in order; empty means there is no terminal.
+KeySecrets testSecrets({
+  SecretStore? store,
+  List<String> typed = const [],
+  String? passphraseFile,
+}) {
+  final answers = [...typed];
+  return KeySecrets(
+    environment: const {},
+    passphraseFile: passphraseFile,
+    store: store ?? MemorySecretStore(),
+    prompt: (_) async => answers.isEmpty ? null : answers.removeAt(0),
+  );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -592,6 +592,24 @@ jobs:
           echo "HQPLUGIN_OPENSSL=$bin" >> "$GITHUB_ENV"
           echo "HQPLUGIN_REQUIRE_OPENSSL_PQ=1" >> "$GITHUB_ENV"
 
+      - name: A throwaway keyring for the Secret Service test (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gnome-keyring libsecret-tools dbus
+
+      - name: dart test — Secret Service (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: cli
+        env:
+          HQPLUGIN_TEST_SECRET_SERVICE: '1'
+        run: |
+          dbus-run-session -- bash -c '
+            printf "test\n" | gnome-keyring-daemon --unlock --components=secrets
+            dart test test/secret_store_test.dart'
+
       - name: dart test — cli
         run: dart test
         working-directory: cli

@@ -2,8 +2,10 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:args/args.dart';
 import 'package:args/command_runner.dart';
 import 'package:hqplugin/src/build.dart';
+import 'package:hqplugin/src/key_protection.dart';
 import 'package:hqplugin/src/keys_cmd.dart';
 import 'package:hqplugin/src/keys_enroll.dart';
 import 'package:hqplugin/src/publish.dart';
@@ -218,6 +220,7 @@ class _PublishCommand extends Command<int> {
             'OpenSSL 3.5+ binary for --sign-key. Default: '
             '\$HQPLUGIN_OPENSSL, else `openssl` on PATH.',
       );
+    _addPassphraseFileOption(argParser);
   }
 
   @override
@@ -237,6 +240,7 @@ class _PublishCommand extends Command<int> {
       dryRun: a['dry-run'] as bool,
       firstParty: a['first-party'] as bool,
       signKeyDir: a['sign-key'] as String?,
+      passphraseFile: a['passphrase-file'] as String?,
       opensslPath: a['openssl'] as String?,
     );
   }
@@ -251,7 +255,61 @@ class _KeysCommand extends Command<int> {
 
   _KeysCommand() {
     addSubcommand(_KeysGenerateCommand());
+    addSubcommand(_KeysProtectCommand());
+    addSubcommand(_KeysExportCommand());
     addSubcommand(_KeysEnrollCommand());
+  }
+}
+
+void _addOpenSslOption(ArgParser parser) => parser.addOption(
+  'openssl',
+  valueHelp: 'path',
+  help:
+      'OpenSSL 3.5+ binary. Default: \$HQPLUGIN_OPENSSL, else `openssl` '
+      'on PATH.',
+);
+
+void _addPassphraseFileOption(ArgParser parser) => parser.addOption(
+  'passphrase-file',
+  valueHelp: 'file',
+  help:
+      'For keys protected by a passphrase: a file whose first line is the '
+      'passphrase. Default: \$HQPLUGIN_AUTHOR_KEY_PASSPHRASE_FILE, else you '
+      'are asked.',
+);
+
+/// `--protection` and `--new-passphrase-file`, for commands that write keys.
+void _addProtectionOptions(ArgParser parser, {String? defaultsTo}) => parser
+  ..addOption(
+    'protection',
+    allowed: [for (final k in KeyProtectionKind.values) k.name],
+    defaultsTo: defaultsTo,
+    help:
+        'What opens the encrypted key files: a secret in this computer\'s '
+        'keychain, or a passphrase.'
+        '${defaultsTo == null ? ' Default: the keychain, or a passphrase when '
+                  'there is none.' : ''}',
+  )
+  ..addOption(
+    'new-passphrase-file',
+    valueHelp: 'file',
+    help:
+        'A file whose first line is the new passphrase, instead of being '
+        'asked for it.',
+  );
+
+KeyProtectionKind? _protection(ArgResults a) => switch (a['protection']) {
+  final String name => KeyProtectionKind.values.byName(name),
+  _ => null,
+};
+
+/// `--new-passphrase-file` contradicts `--protection keychain`.
+void _checkProtection(Command<int> command, ArgResults a) {
+  if (_protection(a) == KeyProtectionKind.keychain &&
+      a['new-passphrase-file'] != null) {
+    command.usageException(
+      '--new-passphrase-file goes with --protection passphrase.',
+    );
   }
 }
 
@@ -260,32 +318,109 @@ class _KeysGenerateCommand extends Command<int> {
   final name = 'generate';
   @override
   final description =
-      'Write ed25519.pem, ml-dsa-65.pem and public-keys.json to --out.';
+      'Create ed25519.pem and ml-dsa-65.pem, encrypted, and public-keys.json.';
 
   _KeysGenerateCommand() {
-    argParser
-      ..addOption(
-        'out',
-        valueHelp: 'dir',
-        help:
-            'Directory for the keys. Created if missing; never overwrites an '
-            'existing key.',
-      )
-      ..addOption(
-        'openssl',
-        valueHelp: 'path',
-        help:
-            'OpenSSL 3.5+ binary. Default: \$HQPLUGIN_OPENSSL, else `openssl` '
-            'on PATH.',
-      );
+    argParser.addOption(
+      'out',
+      valueHelp: 'dir',
+      help:
+          'Directory for the keys. Created if missing; never overwrites an '
+          'existing key.',
+    );
+    _addProtectionOptions(argParser);
+    _addOpenSslOption(argParser);
   }
 
   @override
   Future<int> run() async {
     final a = argResults!;
+    _checkProtection(this, a);
     return runKeysGenerate(
+      KeysContext(opensslPath: a['openssl'] as String?),
       outDir: a['out'] as String?,
-      opensslPath: a['openssl'] as String?,
+      protection: _protection(a),
+      newPassphraseFile: a['new-passphrase-file'] as String?,
+    );
+  }
+}
+
+class _KeysProtectCommand extends Command<int> {
+  @override
+  final name = 'protect';
+  @override
+  final description =
+      'Encrypt key files made by an older hqplugin, in place.';
+
+  _KeysProtectCommand() {
+    argParser.addOption(
+      'keys',
+      valueHelp: 'dir',
+      help: 'The key directory. Default: \$HQPLUGIN_AUTHOR_KEY_DIR.',
+    );
+    _addProtectionOptions(argParser);
+    _addPassphraseFileOption(argParser);
+    _addOpenSslOption(argParser);
+  }
+
+  @override
+  Future<int> run() async {
+    final a = argResults!;
+    _checkProtection(this, a);
+    return runKeysProtect(
+      KeysContext(
+        opensslPath: a['openssl'] as String?,
+        passphraseFile: a['passphrase-file'] as String?,
+      ),
+      keysDir:
+          a['keys'] as String? ??
+          Platform.environment['HQPLUGIN_AUTHOR_KEY_DIR'],
+      protection: _protection(a),
+      newPassphraseFile: a['new-passphrase-file'] as String?,
+    );
+  }
+}
+
+class _KeysExportCommand extends Command<int> {
+  @override
+  final name = 'export';
+  @override
+  final description =
+      'Copy your keys to a new directory: a backup under a passphrase, or '
+      'the restore of one into this computer\'s keychain.';
+
+  _KeysExportCommand() {
+    argParser
+      ..addOption(
+        'keys',
+        valueHelp: 'dir',
+        help: 'The key directory. Default: \$HQPLUGIN_AUTHOR_KEY_DIR.',
+      )
+      ..addOption(
+        'out',
+        valueHelp: 'dir',
+        help: 'Where the copy goes. Never overwrites an existing key.',
+      );
+    _addProtectionOptions(argParser, defaultsTo: 'passphrase');
+    _addPassphraseFileOption(argParser);
+    _addOpenSslOption(argParser);
+  }
+
+  @override
+  Future<int> run() async {
+    final a = argResults!;
+    _checkProtection(this, a);
+    return runKeysExport(
+      KeysContext(
+        opensslPath: a['openssl'] as String?,
+        passphraseFile: a['passphrase-file'] as String?,
+      ),
+      keysDir:
+          a['keys'] as String? ??
+          Platform.environment['HQPLUGIN_AUTHOR_KEY_DIR'],
+      outDir: a['out'] as String?,
+      protection: _protection(a)!,
+      newPassphraseFile: a['new-passphrase-file'] as String?,
     );
   }
 }
@@ -363,6 +498,7 @@ class _KeysEnrollCommand extends Command<int> {
             'OpenSSL 3.5+ binary. Default: \$HQPLUGIN_OPENSSL, else `openssl` '
             'on PATH.',
       );
+    _addPassphraseFileOption(argParser);
   }
 
   @override
@@ -377,6 +513,7 @@ class _KeysEnrollCommand extends Command<int> {
       oidcIssuer: a['oidc-issuer'] as String?,
       outPath: a['out'] as String?,
       registryDir: a['registry-dir'] as String?,
+      passphraseFile: a['passphrase-file'] as String?,
       opensslPath: a['openssl'] as String?,
     );
   }
