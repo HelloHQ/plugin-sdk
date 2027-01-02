@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
@@ -8,13 +8,28 @@ version = "0.2.0"
 description = "SDK for building Tier 1 (Python) HelloHQ plugins."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 authors = [{ name = "HelloHQ" }]
 keywords = ["hellohq", "plugin", "sidecar"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Software Development :: Libraries",
+]
 
 [project.urls]
-Homepage = "https://github.com/HelloHQ/plugin-sdk"
+Homepage = "https://developer.hellohq.com"
+Source = "https://github.com/HelloHQ/plugin-sdk"
+Issues = "https://github.com/HelloHQ/plugin-sdk/issues"
+Changelog = "https://github.com/HelloHQ/plugin-sdk/blob/main/sdks/python/CHANGELOG.md"
 Protocol = "https://github.com/HelloHQ/plugin-protocol"
+
+[tool.hatch.build.targets.sdist]
+include = ["/hellohq_plugin_sdk", "/tests", "/examples", "/CHANGELOG.md"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["hellohq_plugin_sdk"]
